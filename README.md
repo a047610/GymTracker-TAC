@@ -1,6 +1,6 @@
 # GymTracker
 
-Este projeto foi desenvolvido no âmbito da unidade curricular de **Computação Móvel** no 3º ano da licenciatura Informática, utilizando a linguagem **Kotlin**.
+Este projeto foi desenvolvido no âmbito da unidade curricular de **Tópicos AVançados de Computação Móvel** no 3º ano da licenciatura Informática, utilizando a linguagem **Kotlin** e a implementação de um ESP32 estilo "Tamagotchi".
 
 ## Sobre a Aplicação
 O **GymTracker** é uma aplicação personalizada de acompanhamento de treinos no ginásio. A aplicação conta com um sistema de autenticação seguro e sincronização de dados na cloud através do **Firebase**.
