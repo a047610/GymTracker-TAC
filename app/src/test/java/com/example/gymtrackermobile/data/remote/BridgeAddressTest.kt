@@ -14,6 +14,13 @@ class BridgeAddressTest {
     }
 
     @Test
+    fun missingPortIsAlwaysTheBridgeOne() {
+        val expected = "http://192.168.1.5:8000/"
+        listOf("192.168.1.5/", "http://192.168.1.5", " http://192.168.1.5/ ", "192.168.1.5/registos", "192.168.1.5:8000/")
+            .forEach { assertEquals(it, expected, parseBridgeAddress(it).toString()) }
+    }
+
+    @Test
     fun outsideTheLocalNetworkOnlyHttpsIsAccepted() {
         assertNull(parseBridgeAddress("http://exemplo.pt"))
         assertNull(parseBridgeAddress("8.8.8.8"))

@@ -61,12 +61,10 @@ private val PRIVATE_HOST =
 /** Aceita "192.168.1.5". Fora da rede local só com https, para o código não ir às claras. */
 fun parseBridgeAddress(text: String): HttpUrl? {
     val typed = text.trim().trimEnd('/')
-    val full = when {
-        "://" in typed -> typed
-        Regex(""":\d+$""").containsMatchIn(typed) -> "http://$typed"
-        else -> "http://$typed:$DEFAULT_PORT"
-    }
-    val url = HttpUrl.parse(full) ?: return null
+    val full = if ("://" in typed) typed else "http://$typed"
+    val hasPort = Regex("""://[^/]+:\d+""").containsMatchIn(full)
+    val parsed = HttpUrl.parse(full) ?: return null
+    val url = if (parsed.isHttps || hasPort) parsed else parsed.newBuilder().port(DEFAULT_PORT).build()
     if (!url.isHttps && !PRIVATE_HOST.matches(url.host())) return null
     return url.newBuilder().encodedPath("/").query(null).fragment(null).build()
 }
