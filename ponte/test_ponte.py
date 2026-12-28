@@ -8,6 +8,7 @@ import aiohttp
 import pytest
 from aiohttp.test_utils import TestServer
 
+import comparar
 import fala
 import ponte as p
 from armazem import Armazem
@@ -38,9 +39,9 @@ def tempos_curtos(monkeypatch):
 
 
 class Ambiente:
-    def __init__(self, tmp_path, transcrever=None, demo=True):
+    def __init__(self, tmp_path, transcrever=None, demo=True, gravacoes=None):
         self.bd = Armazem(tmp_path / "t.db")
-        self.servidor = TestServer(p.Ponte(CONFIG, self.bd, demo, transcrever or fala.transcrever).aplicacao())
+        self.servidor = TestServer(p.Ponte(CONFIG, self.bd, demo, transcrever or fala.transcrever, gravacoes).aplicacao())
 
     async def __aenter__(self):
         await self.servidor.start_server()
@@ -93,6 +94,8 @@ def test_frase_chega_a_app_e_a_confirmacao_volta_a_placa(tmp_path):
 
 def test_voz_em_opus_chega_inteira_a_transcricao(tmp_path):
     recebido = []
+    pasta = tmp_path / "gravacoes"
+    pasta.mkdir()
 
     async def falso(_http, wav, _chave):
         recebido.append(wav)
@@ -102,12 +105,13 @@ def test_voz_em_opus_chega_inteira_a_transcricao(tmp_path):
     caminho.write_bytes(fala.para_wav(som(0.5, 0) + som(1.5, 6000)))
 
     async def cenario():
-        async with Ambiente(tmp_path, falso) as a:
+        async with Ambiente(tmp_path, falso, gravacoes=pasta) as a:
             msgs = await conversar(a.ota, wav=caminho, ritmo=0, esperar=1)
             assert any(m["type"] == "stt" and m["text"] == FRASE for m in msgs)
             assert len(await a.pendentes()) == 1
     asyncio.run(cenario())
     assert len(recebido) == 1
+    assert [f.read_bytes() for f in pasta.iterdir()] == recebido      # com --guardar-som
     (tmp_path / "r.wav").write_bytes(recebido[0])
     with wave.open(str(tmp_path / "r.wav")) as w:
         assert 2.0 <= w.getnframes() / w.getframerate() <= 4.6
@@ -260,3 +264,61 @@ def test_fechar_a_meio_da_frase_guarda_a_voz(tmp_path):
             await asyncio.sleep(0.4)
             assert [r["texto"] for r in await a.pendentes()] == [FRASE]
     asyncio.run(cenario())
+
+
+# ---------- texto inventado ----------
+
+def resposta(texto, sem_fala=0.01, confianca=-0.2, repeticao=1.2):
+    return {"text": texto, "segments": [
+        {"no_speech_prob": sem_fala, "avg_logprob": confianca, "compression_ratio": repeticao}]}
+
+
+def transcrever_com(monkeypatch, dados, voz_s):
+    async def falso(*_):
+        return dados
+    monkeypatch.setattr(fala, "pedir", falso)
+    return asyncio.run(fala.transcrever(None, fala.para_wav(som(1, 0) + som(voz_s, 6000) + som(2, 0)), "x"))
+
+
+def test_vocabulario_nao_tem_numeros_nem_sensacoes():
+    assert not any(c.isdigit() for c in fala.VOCABULARIO)
+    assert not any(p in fala.VOCABULARIO.lower() for p in ["fácil", "difícil", "bom", "quilos", "repetições"])
+
+
+def test_so_os_casos_claros_sao_rejeitados(monkeypatch):
+    assert transcrever_com(monkeypatch, resposta("."), 2) == ""
+    assert transcrever_com(monkeypatch, resposta("Obrigado", sem_fala=0.9), 2) == ""
+    assert transcrever_com(monkeypatch, resposta("leg " * 40, repeticao=9.0), 2) == ""
+    assert transcrever_com(monkeypatch, resposta("É.", confianca=-1.3), 0.4) == ""
+    # curta mas com confiança, ou comprida com pouca confiança: fica, e decide o utilizador
+    assert transcrever_com(monkeypatch, resposta("8 com 80"), 0.4) == "8 com 80"
+    assert transcrever_com(monkeypatch, resposta("8 com 80", confianca=-1.3), 1.5) == "8 com 80"
+
+
+def test_segundos_de_voz_ignora_o_silencio():
+    assert 0.9 <= fala.segundos_de_voz(fala.para_wav(som(1, 0, 50) + som(1, 6000, 50) + som(2, 0, 50))) <= 1.2
+
+
+def test_som_so_e_guardado_se_for_pedido(tmp_path):
+    pasta = tmp_path / "gravacoes"
+    pasta.mkdir()
+    p.Ponte(CONFIG, None).gravar("12345678-a", b"som")
+    assert list(pasta.iterdir()) == []
+    p.Ponte(CONFIG, None, gravacoes=pasta).gravar("12345678-a", b"som")
+    assert [f.read_bytes() for f in pasta.glob("*-12345678.wav")] == [b"som"]
+
+
+# ---------- comparação de vocabulários ----------
+
+def test_comparar_conta_campos_e_frases_inventadas():
+    dito = {"exercicio": "leg press", "series": "", "repeticoes": "10", "peso": "80", "sensacao": "difícil"}
+    assert comparar.avaliar(dito, "Leg press, 10 repetições com 80 quilos, foi difícil.") == (4, 4, False)
+    assert comparar.avaliar(dito, "Leg press, 10 repetições com 22 quilos.") == (2, 4, False)
+    assert comparar.avaliar(dito, "Leg press, dez com oitenta, difícil") == (4, 4, False)
+    assert comparar.avaliar(dito, "Leg press, 10 com 22", comparar.NUMEROS) == (1, 2, False)
+    nada = dict.fromkeys(comparar.CAMPOS, "")
+    assert comparar.avaliar(nada, "Apenas um treino de cada sete.") == (0, 0, True)
+    assert comparar.avaliar(nada, "") == (0, 0, False)
+    # 22,5 não pode contar como 22 nem como 5
+    assert comparar.avaliar({**nada, "peso": "22,5"}, "com 22,5 quilos") == (1, 1, False)
+    assert comparar.avaliar({**nada, "peso": "22"}, "com 22,5 quilos") == (0, 1, False)

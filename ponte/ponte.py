@@ -48,11 +48,12 @@ def igual(a, b):
 
 
 class Ponte:
-    def __init__(self, config, armazem, demo=False, transcrever=fala.transcrever):
+    def __init__(self, config, armazem, demo=False, transcrever=fala.transcrever, gravacoes=None):
         self.config = config
         self.armazem = armazem
         self.demo = demo
         self._transcrever = transcrever
+        self.gravacoes = gravacoes   # pasta onde guardar o som, só se for pedido
         self.http = None
         self.conversas = {}      # id do registo -> Conversa que o criou
         self.leituras = {}       # id do registo -> Future com a leitura da app
@@ -78,6 +79,11 @@ class Ponte:
 
     async def transcrever(self, wav):
         return await self._transcrever(self.http, wav, self.config.get("GROQ_API_KEY", ""))
+
+    def gravar(self, id_, wav):
+        if self.gravacoes:
+            nome = f"{time.strftime('%Y%m%d-%H%M%S')}-{id_[:8]}.wav"
+            (self.gravacoes / nome).write_bytes(wav)
 
     async def repetir_guardados(self):
         """Quando a internet volta, transcreve a voz que ficou guardada."""
@@ -296,6 +302,7 @@ class Conversa:
             await self.enviar(type="llm", emotion="thinking")
             # Guarda primeiro e transcreve depois: se algo falhar a meio, a voz está salva.
             id_ = armazem.criar(audio=valor)
+            self.ponte.gravar(id_, valor)
             inicio = time.monotonic()
             try:
                 texto = await self.ponte.transcrever(valor)
@@ -327,16 +334,25 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--porta", type=int, default=8000)
     p.add_argument("--demo", action="store_true", help="aceita texto do simulador, sem Groq")
+    p.add_argument("--guardar-som", metavar="PASTA", type=pathlib.Path,
+                   help="guarda um WAV de cada frase nesta pasta, fora do repositório")
     args = p.parse_args()
+    if args.guardar_som:
+        args.guardar_som = args.guardar_som.resolve()
+        if args.guardar_som.is_relative_to(PASTA.resolve().parent):
+            p.error("a pasta do som tem de ficar fora do repositório")
+        args.guardar_som.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+    if args.guardar_som:
+        log.warning("ATENÇÃO: a voz de cada frase fica gravada em %s", args.guardar_som)
     config = ler_config(PASTA / ".env")
     if not args.demo and not config.get("GROQ_API_KEY"):
         log.warning("Falta a GROQ_API_KEY no ficheiro .env: a voz fica guardada, mas não é transcrita.")
     (PASTA / "dados").mkdir(exist_ok=True)
     armazem = Armazem(PASTA / "dados" / ("demo.db" if args.demo else "ponte.db"))
     log.info("Ponte na porta %s. Os códigos estão em %s", args.porta, PASTA / ".env")
-    web.run_app(Ponte(config, armazem, args.demo).aplicacao(), port=args.porta, print=None)
+    web.run_app(Ponte(config, armazem, args.demo, gravacoes=args.guardar_som).aplicacao(), port=args.porta, print=None)
 
 
 if __name__ == "__main__":
