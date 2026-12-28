@@ -1,0 +1,324 @@
+"""Ponte entre a placa (firmware XiaoZhi, sem alterações) e a app GymTracker.
+
+placa --voz--> ponte --texto--> app --resultado--> ponte --olhos e texto--> placa
+
+A ponte não interpreta treinos: isso é trabalho da app. Aqui só se ouve, transcreve e guarda.
+"""
+import argparse
+import asyncio
+import hmac
+import json
+import logging
+import os
+import pathlib
+import secrets
+import time
+import uuid
+
+import aiohttp
+from aiohttp import web
+
+import fala
+from armazem import Armazem
+
+PASTA = pathlib.Path(__file__).parent
+ESPERA_APP_S = 3.0       # tempo que a placa espera pela leitura da app
+LER_S = 4.0              # tempo que a resposta fica no ecrã
+SEM_FALA_S = 30.0        # fecha a conversa se ninguém falar
+REPETIR_S = 15.0         # intervalo entre tentativas de transcrever o que ficou guardado
+log = logging.getLogger("ponte")
+
+
+def ler_config(caminho):
+    """Lê o .env. Na primeira vez cria-o com códigos aleatórios, que nunca vão para o Git."""
+    if not caminho.exists():
+        caminho.write_text(
+            f"CODIGO_PLACA={secrets.token_hex(8)}\n"
+            f"TOKEN_APP={secrets.token_hex(16)}\n"
+            "GROQ_API_KEY=\n",
+            encoding="utf-8",
+        )
+    linhas = caminho.read_text(encoding="utf-8-sig").splitlines()
+    return dict(l.strip().split("=", 1) for l in linhas if "=" in l and not l.startswith("#"))
+
+
+def igual(a, b):
+    return bool(b) and hmac.compare_digest(a.encode(), b.encode())
+
+
+class Ponte:
+    def __init__(self, config, armazem, demo=False, transcrever=fala.transcrever):
+        self.config = config
+        self.armazem = armazem
+        self.demo = demo
+        self._transcrever = transcrever
+        self.http = None
+        self.conversas = {}      # id do registo -> Conversa que o criou
+        self.leituras = {}       # id do registo -> Future com a leitura da app
+
+    def aplicacao(self):
+        app = web.Application(client_max_size=64 * 1024)
+        app.router.add_route("*", "/ota/{codigo}", self.ota)
+        app.router.add_route("*", "/ota/{codigo}/", self.ota)
+        app.router.add_get("/placa", self.placa)
+        app.router.add_get("/registos", self.listar)
+        app.router.add_post("/registos/{id}/leitura", self.leitura)
+        app.router.add_post("/registos/{id}/estado", self.estado)
+        app.cleanup_ctx.append(self.recursos)
+        return app
+
+    async def recursos(self, _app):
+        self.http = aiohttp.ClientSession(trust_env=True)
+        tarefa = asyncio.create_task(self.repetir_guardados())
+        yield
+        tarefa.cancel()
+        await self.http.close()
+
+    async def transcrever(self, wav):
+        return await self._transcrever(self.http, wav, self.config.get("GROQ_API_KEY", ""))
+
+    async def repetir_guardados(self):
+        """Quando a internet volta, transcreve a voz que ficou guardada."""
+        while True:
+            await asyncio.sleep(REPETIR_S)
+            for r in self.armazem.listar("por_transcrever"):
+                try:
+                    texto = await self.transcrever(r["audio"])
+                except fala.SemTranscricao:
+                    break
+                if texto:
+                    self.armazem.transcrito(r["id"], texto)
+                else:
+                    self.armazem.fechar(r["id"], "rejeitado")
+                log.info("recuperado %s: %s", r["id"][:8], texto or "(sem fala)")
+
+    # ---------- placa ----------
+
+    async def ota(self, pedido):
+        """A placa pergunta aqui, ao arrancar, a que servidor se deve ligar."""
+        if not igual(pedido.match_info["codigo"], self.config["CODIGO_PLACA"]):
+            raise web.HTTPNotFound()
+        return web.json_response({
+            "websocket": {
+                "url": f"ws://{pedido.host}/placa",
+                "token": self.config["CODIGO_PLACA"],
+                "version": 1,
+            },
+            "server_time": {
+                "timestamp": int(time.time() * 1000),
+                "timezone_offset": time.localtime().tm_gmtoff // 60,
+            },
+        })
+
+    async def placa(self, pedido):
+        if not igual(pedido.headers.get("Authorization", ""), f"Bearer {self.config['CODIGO_PLACA']}"):
+            raise web.HTTPUnauthorized()
+        ws = web.WebSocketResponse(max_msg_size=64 * 1024)
+        await ws.prepare(pedido)
+        await Conversa(self, ws).correr()
+        return ws
+
+    # ---------- app ----------
+
+    def exigir_app(self, pedido):
+        if not igual(pedido.headers.get("Authorization", ""), f"Bearer {self.config['TOKEN_APP']}"):
+            raise web.HTTPUnauthorized()
+
+    def registo(self, pedido):
+        r = self.armazem.obter(pedido.match_info["id"])
+        if r is None:
+            raise web.HTTPNotFound()
+        return r
+
+    async def corpo(self, pedido):
+        try:
+            dados = await pedido.json()
+        except json.JSONDecodeError:
+            raise web.HTTPBadRequest()
+        if not isinstance(dados, dict):
+            raise web.HTTPBadRequest()
+        return dados
+
+    async def listar(self, pedido):
+        self.exigir_app(pedido)
+        return web.json_response([
+            {"id": r["id"], "texto": r["texto"], "criadoEm": r["criado_em"]}
+            for r in self.armazem.listar("pendente")
+        ])
+
+    async def leitura(self, pedido):
+        """A app diz o que percebeu do texto, para aparecer na placa."""
+        self.exigir_app(pedido)
+        r, dados = self.registo(pedido), await self.corpo(pedido)
+        espera = self.leituras.get(r["id"])
+        if espera and not espera.done():
+            espera.set_result((str(dados.get("resumo", ""))[:200], bool(dados.get("completo"))))
+        return web.json_response({"ok": True})
+
+    async def estado(self, pedido):
+        """A app confirma ou rejeita. Pode repetir o pedido sem efeitos a dobrar."""
+        self.exigir_app(pedido)
+        r, dados = self.registo(pedido), await self.corpo(pedido)
+        novo = dados.get("estado")
+        if novo not in ("confirmado", "rejeitado"):
+            raise web.HTTPBadRequest()
+        if not self.armazem.fechar(r["id"], novo):
+            raise web.HTTPConflict()
+        conversa = self.conversas.pop(r["id"], None)
+        if conversa:
+            texto = str(dados.get("mensagem", ""))[:200]
+            conversa.avisar("happy" if novo == "confirmado" else "neutral",
+                            texto or ("Registado!" if novo == "confirmado" else "Descartado."))
+        return web.json_response({"ok": True})
+
+
+class Conversa:
+    """Uma ligação da placa, desde o toque no BOOT até fechar."""
+
+    def __init__(self, ponte, ws):
+        self.ponte = ponte
+        self.ws = ws
+        self.sessao = str(uuid.uuid4())
+        self.frases = asyncio.Queue()
+        self.ocupada = False       # enquanto responde, ignora o microfone
+        self.ultima_fala = time.monotonic()
+
+    async def enviar(self, **dados):
+        if not self.ws.closed:
+            await self.ws.send_json({"session_id": self.sessao, **dados}, dumps=lambda d: json.dumps(d, ensure_ascii=False))
+
+    async def mostrar(self, emocao, texto):
+        """Põe a placa em modo 'a falar', sem som, só com os olhos e a legenda."""
+        await self.enviar(type="tts", state="start")
+        await self.enviar(type="llm", emotion=emocao)
+        await self.enviar(type="tts", state="sentence_start", text=texto)
+        await asyncio.sleep(LER_S)
+        await self.enviar(type="tts", state="stop")
+
+    def avisar(self, emocao, texto):
+        self.frases.put_nowait(("aviso", (emocao, texto)))
+
+    async def correr(self):
+        tarefa = asyncio.create_task(self.responder())
+        detetor, descodificador = fala.DetetorDeFrase(), None
+        try:
+            while True:
+                try:
+                    msg = await self.ws.receive(timeout=1.0)
+                except TimeoutError:
+                    msg = None
+                if not self.ocupada and time.monotonic() - self.ultima_fala > SEM_FALA_S:
+                    break
+                if msg is None:
+                    continue
+                if msg.type == aiohttp.WSMsgType.BINARY:
+                    descodificador = descodificador or fala.Descodificador()
+                    try:
+                        pcm = descodificador.pcm(msg.data)
+                    except Exception as erro:      # um pacote estragado não derruba a conversa
+                        log.warning("pacote ignorado: %s", type(erro).__name__)
+                        continue
+                    if self.ocupada:
+                        detetor.reiniciar()
+                        continue
+                    frase = detetor.juntar(pcm)
+                    if detetor.falado:
+                        self.ultima_fala = time.monotonic()
+                    if frase:
+                        self.ocupada = True
+                        self.frases.put_nowait(("som", fala.para_wav(frase)))
+                elif msg.type == aiohttp.WSMsgType.TEXT:
+                    await self.json(msg.data)
+                else:
+                    break
+        finally:
+            tarefa.cancel()
+            for id_ in [i for i, c in self.ponte.conversas.items() if c is self]:
+                del self.ponte.conversas[id_]
+            # Fechou a meio da frase: o que já estava na fila não se perde.
+            while not self.frases.empty():
+                tipo, valor = self.frases.get_nowait()
+                if tipo == "som":
+                    self.ponte.armazem.criar(audio=valor)
+            await self.ws.close()
+
+    async def json(self, cru):
+        try:
+            dados = json.loads(cru)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(dados, dict):
+            return
+        if dados.get("type") == "hello":
+            await self.enviar(type="hello", transport="websocket", audio_params={
+                "format": "opus", "sample_rate": 24000, "channels": 1, "frame_duration": 60})
+        elif dados.get("type") == "demo" and self.ponte.demo:
+            self.ocupada = True
+            self.frases.put_nowait(("texto", str(dados.get("texto", ""))[:500]))
+
+    async def responder(self):
+        while True:
+            tipo, valor = await self.frases.get()
+            self.ocupada = True
+            try:
+                if tipo == "aviso":
+                    await self.mostrar(*valor)
+                else:
+                    await self.tratar_frase(tipo, valor)
+            except Exception:
+                log.exception("erro ao tratar a frase")
+            finally:
+                self.ocupada = not self.frases.empty()
+                self.ultima_fala = time.monotonic()
+
+    async def tratar_frase(self, tipo, valor):
+        armazem = self.ponte.armazem
+        if tipo == "som":
+            await self.enviar(type="llm", emotion="thinking")
+            # Guarda primeiro e transcreve depois: se algo falhar a meio, a voz está salva.
+            id_ = armazem.criar(audio=valor)
+            inicio = time.monotonic()
+            try:
+                texto = await self.ponte.transcrever(valor)
+            except fala.SemTranscricao as erro:
+                log.warning("sem transcrição (%s): voz guardada %s", erro, id_[:8])
+                return await self.mostrar("sad", "Não consegui transcrever. Guardei a tua voz.")
+            log.info("%.1fs %s: %s", time.monotonic() - inicio, id_[:8], texto or "(sem fala)")
+            if not texto:
+                armazem.fechar(id_, "rejeitado")
+                return await self.mostrar("crying", "Não percebi. Repete, por favor.")
+            espera = self.ponte.leituras[id_] = asyncio.get_running_loop().create_future()
+            armazem.transcrito(id_, texto)
+        else:
+            texto = valor
+            id_ = armazem.criar(texto=texto)
+            espera = self.ponte.leituras[id_] = asyncio.get_running_loop().create_future()
+        self.ponte.conversas[id_] = self
+        await self.enviar(type="stt", text=texto)
+        try:
+            resumo, completo = await asyncio.wait_for(espera, ESPERA_APP_S)
+        except TimeoutError:
+            return await self.mostrar("neutral", "Guardado. Abre a app para confirmar.")
+        finally:
+            del self.ponte.leituras[id_]
+        await self.mostrar("happy" if completo else "thinking", resumo)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--porta", type=int, default=8000)
+    p.add_argument("--demo", action="store_true", help="aceita texto do simulador, sem Groq")
+    args = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+    config = ler_config(PASTA / ".env")
+    if not args.demo and not config.get("GROQ_API_KEY"):
+        log.warning("Falta a GROQ_API_KEY no ficheiro .env: a voz fica guardada, mas não é transcrita.")
+    (PASTA / "dados").mkdir(exist_ok=True)
+    armazem = Armazem(PASTA / "dados" / ("demo.db" if args.demo else "ponte.db"))
+    log.info("Ponte na porta %s. Os códigos estão em %s", args.porta, PASTA / ".env")
+    web.run_app(Ponte(config, armazem, args.demo).aplicacao(), port=args.porta, print=None)
+
+
+if __name__ == "__main__":
+    main()
