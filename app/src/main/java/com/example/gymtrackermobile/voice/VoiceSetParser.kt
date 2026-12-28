@@ -32,7 +32,7 @@ data class VoiceSet(
  */
 object VoiceSetParser {
 
-    private const val MAX_SETS = 20
+    internal const val MAX_SETS = 20
     private const val NUM = """(\d+(?:\.\d+)?)"""
     private const val KG = """(?:kg|kgs|quilos?|kilos?|quilogramas?)"""
 
