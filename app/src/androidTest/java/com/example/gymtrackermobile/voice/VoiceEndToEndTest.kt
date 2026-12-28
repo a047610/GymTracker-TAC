@@ -60,7 +60,7 @@ class VoiceEndToEndTest {
             VoiceUiState(
                 connectionRes = R.string.voice_connected,
                 catalog = catalog,
-                draft = VoiceDraft.from("r1", "Agachamento, 4 séries de 18, foi difícil", catalog)
+                draft = VoiceDraft.from("r1", "Agachamento, 4 séries de 18, foi difícil", 0L, catalog)
             )
         )
         compose.setContent {

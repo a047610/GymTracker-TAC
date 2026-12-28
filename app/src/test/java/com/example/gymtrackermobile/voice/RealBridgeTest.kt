@@ -32,6 +32,7 @@ class RealBridgeTest {
             saved[recordId] = set
             return VoiceSaveStatus.SAVED
         }
+        override suspend fun progress() = WorkoutProgress()
     }
 
     @Test
@@ -54,7 +55,7 @@ class RealBridgeTest {
 
         assertEquals(VoiceSaveStatus.SAVED, inbox.confirm(draft.recordId))
         assertEquals(
-            ConfirmedVoiceSet("Leg_Press", "Leg Press", 80.0, 3, 10, Feeling.EASY),
+            ConfirmedVoiceSet("Leg_Press", "Leg Press", 80.0, 3, 10, Feeling.EASY, draft.createdAt),
             store.saved[draft.recordId]
         )
         assertTrue(api.pending().none { it.id == draft.recordId })

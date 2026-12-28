@@ -42,6 +42,9 @@ object VoiceSetParser {
     private val SETS = Regex("""\b(\d+) (?:series?|sets?)\b(?: de (\d+)\b)?""")
     private val REPS = Regex("""\b(\d+) (?:repeticoes|repeticao|reps?|vezes)\b""")
 
+    // "8 com 60": só vale quando a frase não traz séries nem repetições de outra forma.
+    private val REPS_WITH_WEIGHT = Regex("""\b(\d+) com $NUM\b""")
+
     // A ordem conta: a dor sobrepõe-se a tudo e as negações vêm antes das palavras simples.
     private const val NOT = """\bnao (?:(?:me|foi|e|estava|esteve|senti|correu|muito|nada) )*"""
     private val FEELINGS = listOf(
@@ -57,11 +60,13 @@ object VoiceSetParser {
     private val FILLER = setOf(
         "a", "o", "e", "de", "do", "da", "no", "na", "com", "em", "um", "uma", "x", "por", "para",
         "acabei", "acabamos", "fiz", "fizemos", "fazer", "foi", "senti", "sinto", "me", "eu", "agora", "hoje", "muito", "mais",
-        "bocado", "pouco", "estava", "esteve", "correu", "cada", "nao", "mas", "regista", "sensacao"
+        "bocado", "pouco", "estava", "esteve", "correu", "cada", "nao", "mas", "regista", "sensacao",
+        "serie", "series", "ultima", "outra"
     )
 
     fun parse(text: String): VoiceSet {
-        var rest = normalize(text)
+        val spoken = normalize(text)
+        var rest = spoken
 
         fun take(regex: Regex): MatchResult? {
             val match = regex.find(rest) ?: return null
@@ -78,6 +83,9 @@ object VoiceSetParser {
         val explicitSets = setsMatch?.get(1)
         val repsPerSet = setsMatch?.get(2)?.ifEmpty { null } // "3 séries de 12"
         val pair = if (explicitReps == null && explicitSets == null) take(SETS_BY_REPS) else null
+        val short = if (explicitReps == null && explicitSets == null && pair == null) {
+            REPS_WITH_WEIGHT.find(spoken)?.groupValues
+        } else null
 
         take(NO_PAIN)
         var feeling: Feeling? = null
@@ -92,8 +100,8 @@ object VoiceSetParser {
 
         return VoiceSet(
             exercise = exercise.ifEmpty { null },
-            weightKg = weight?.takeIf { it in 0.0..WorkoutLimits.MAX_WEIGHT_KG },
-            reps = (explicitReps ?: repsPerSet ?: pair?.groupValues?.get(2))?.toIntOrNull()
+            weightKg = (weight ?: short?.get(2)?.toDouble())?.takeIf { it in 0.0..WorkoutLimits.MAX_WEIGHT_KG },
+            reps = (explicitReps ?: repsPerSet ?: pair?.groupValues?.get(2) ?: short?.get(1))?.toIntOrNull()
                 ?.takeIf { it in 1..WorkoutLimits.MAX_REPS },
             sets = (explicitSets ?: pair?.groupValues?.get(1))?.toIntOrNull()
                 ?.takeIf { it in 1..MAX_SETS },

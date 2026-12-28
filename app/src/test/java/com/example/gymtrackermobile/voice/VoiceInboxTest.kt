@@ -5,6 +5,7 @@ import com.example.gymtrackermobile.data.remote.BridgeReading
 import com.example.gymtrackermobile.data.remote.BridgeRecord
 import com.example.gymtrackermobile.data.remote.BridgeState
 import com.example.gymtrackermobile.model.ExerciseEntity
+import com.example.gymtrackermobile.model.WorkoutSetEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,16 +44,23 @@ class VoiceInboxTest {
         override suspend fun save(recordId: String, set: ConfirmedVoiceSet): VoiceSaveStatus {
             if (full) return VoiceSaveStatus.WORKOUT_FULL
             check(saved.put(recordId, set) == null) { "gravado duas vezes" }
+            for (n in 1..set.sets) sets += WorkoutSetEntity(
+                voiceSetId(recordId, n), "w1", set.exerciseId, set.exerciseName,
+                (sets.filter { it.exerciseId == set.exerciseId }.maxOfOrNull { it.setNumber } ?: 0) + 1,
+                set.weightKg, set.reps, set.recordedAt + n - 1, set.feeling
+            )
             return VoiceSaveStatus.SAVED
         }
+        val sets = mutableListOf<WorkoutSetEntity>()
+        override suspend fun progress() = WorkoutProgress.of(sets)
     }
 
     private val bridge = FakeBridge()
     private val store = FakeStore()
     private val inbox = VoiceInbox(bridge, store, listOf(legPress))
 
-    private fun hear(id: String, text: String) {
-        bridge.open += BridgeRecord(id, text, 0L)
+    private fun hear(id: String, text: String, at: Long = 0L) {
+        bridge.open += BridgeRecord(id, text, at)
     }
 
     private val complete = "Prensa de pernas, 3 séries de 12 com 22,5 quilos, foi fácil"
@@ -69,7 +77,7 @@ class VoiceInboxTest {
         )
 
         assertEquals(VoiceSaveStatus.SAVED, inbox.confirm("r1"))
-        assertEquals(ConfirmedVoiceSet("Leg_Press", "Leg Press", 22.5, 3, 12, Feeling.EASY), store.saved["r1"])
+        assertEquals(ConfirmedVoiceSet("Leg_Press", "Leg Press", 22.5, 3, 12, Feeling.EASY, 0L), store.saved["r1"])
         assertEquals(listOf("r1" to "confirmado"), bridge.states)
         assertTrue(inbox.drafts.isEmpty())
     }
@@ -79,15 +87,16 @@ class VoiceInboxTest {
         hear("r1", "Prensa de pernas, 3 séries de 12")
         inbox.refresh()
 
-        assertEquals(listOf(VoiceField.WEIGHT, VoiceField.FEELING), inbox.drafts.single().missing)
-        assertEquals(BridgeReading("Leg Press, 3x12. Falta: peso, sensação.", false), bridge.readings["r1"])
+        assertEquals(listOf(VoiceField.WEIGHT), inbox.drafts.single().missing)
+        assertEquals(BridgeReading("Leg Press, 3x12. Falta: peso.", false), bridge.readings["r1"])
         assertNull(inbox.confirm("r1"))
         assertTrue(store.saved.isEmpty())
 
-        inbox.edit("r1") { it.copy(weightText = "80,5", feeling = Feeling.HARD) }
+        inbox.edit("r1") { it.copy(weightText = "80,5") }
         inbox.refresh() // a pergunta seguinte à ponte não pode apagar o que foi escrito
         assertEquals(VoiceSaveStatus.SAVED, inbox.confirm("r1"))
         assertEquals(80.5, store.saved.getValue("r1").weightKg, 0.001)
+        assertNull(store.saved.getValue("r1").feeling)
     }
 
     @Test
@@ -137,6 +146,62 @@ class VoiceInboxTest {
         assertEquals(VoiceSaveStatus.WORKOUT_FULL, inbox.confirm("r1"))
         assertEquals(1, inbox.drafts.size)
         assertTrue(bridge.states.isEmpty())
+    }
+
+    private val minute = 60_000L
+
+    @Test
+    fun tiredSetsStayInTheSameExercise() = runBlocking {
+        hear("r1", "Leg press, 10 com 80 quilos", 0L)
+        inbox.refresh()
+        inbox.confirm("r1")
+        hear("r2", "10 com 80", 2 * minute)
+        inbox.refresh()
+        assertEquals("Leg Press, série 2, 10 reps, 80 kg. Confirma na app.", bridge.readings.getValue("r2").resumo)
+        inbox.confirm("r2")
+        hear("r3", "mais 7 repetições", 5 * minute)
+        inbox.refresh()
+        assertEquals(
+            setOf(VoiceField.EXERCISE, VoiceField.WEIGHT, VoiceField.SETS), inbox.drafts.single().suggested
+        )
+        inbox.confirm("r3")
+
+        assertEquals(listOf(10, 10, 7), store.sets.map { it.reps })
+        assertEquals(listOf(1, 2, 3), store.sets.map { it.setNumber })
+        assertTrue(store.sets.all { it.exerciseId == "Leg_Press" && it.weightKg == 80.0 })
+    }
+
+    @Test
+    fun pendingCardsFollowEachOther() = runBlocking {
+        // Chegam fora de ordem, mas conta a hora a que foram ditos
+        hear("r2", "8 com 80", 2 * minute)
+        hear("r1", "Leg press, 10 com 80", 0L)
+        inbox.refresh()
+
+        assertEquals(listOf("r1", "r2"), inbox.drafts.map { it.recordId })
+        assertEquals(listOf(1, 2), inbox.drafts.map { it.firstSetNumber })
+        assertEquals("Leg Press", inbox.drafts[1].exercise?.name)
+        assertTrue(store.saved.isEmpty())
+
+        // Sem o primeiro, o segundo deixa de ter de onde herdar
+        inbox.discard("r1")
+        assertNull(inbox.drafts.single().exercise)
+        assertEquals(listOf(VoiceField.EXERCISE), inbox.drafts.single().missing)
+    }
+
+    @Test
+    fun repeatedRecordDoesNotCountAsAnotherSet() = runBlocking {
+        hear("r1", "Leg press, 10 com 80 quilos", 0L)
+        inbox.refresh()
+        bridge.offline = true
+        inbox.confirm("r1")
+        bridge.offline = false
+        hear("r2", "8 com 80", minute)
+        inbox.refresh()
+
+        assertEquals("r2", inbox.drafts.single().recordId)
+        assertEquals(2, inbox.drafts.single().firstSetNumber)
+        assertEquals(1, store.sets.size)
     }
 
     @Test

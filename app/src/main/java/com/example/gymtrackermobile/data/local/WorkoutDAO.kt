@@ -146,6 +146,9 @@ abstract class WorkoutDao {
     @Query("SELECT COUNT(*) FROM workout_sets WHERE id IN (:ids)")
     abstract suspend fun countExistingSets(ids: List<String>): Int
 
+    @Query("SELECT * FROM workout_sets WHERE workoutId = :workoutId")
+    abstract suspend fun getSets(workoutId: String): List<WorkoutSetEntity>
+
     @Query("SELECT COUNT(*) FROM workout_sets WHERE workoutId = :workoutId")
     abstract suspend fun countSets(workoutId: String): Int
 
@@ -177,8 +180,9 @@ abstract class WorkoutDao {
         val workout = current ?: WorkoutEntity(
             userId = userId,
             name = newWorkoutName,
-            createdAt = now,
-            startedAt = now
+            createdAt = set.recordedAt,
+            updatedAt = now,
+            startedAt = set.recordedAt
         ).also { insertWorkout(it) }
 
         val last = lastSetNumber(workout.id, set.exerciseId)
@@ -191,7 +195,7 @@ abstract class WorkoutDao {
                 setNumber = last + number,
                 weightKg = set.weightKg,
                 reps = set.reps,
-                createdAt = now + number,
+                createdAt = set.recordedAt + number - 1,
                 feeling = set.feeling
             )
         })

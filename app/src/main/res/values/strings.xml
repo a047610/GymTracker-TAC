@@ -92,6 +92,12 @@
     <string name="voice_sets">Séries</string>
     <string name="voice_feeling">Sensação</string>
     <string name="voice_missing">Falta</string>
+    <string name="voice_suggestion">Sugestão</string>
+    <string name="voice_optional">Opcional</string>
+    <string name="voice_set_number">Série %1$d de %2$s</string>
+    <string name="voice_set_range">Séries %1$d a %2$d de %3$s</string>
+    <string name="voice_suggested_exercise">Não ouvi o exercício certo: sugeri o da série anterior.</string>
+    <string name="voice_suggested_weight">Não ouvi o peso: sugeri o da série anterior.</string>
     <string name="voice_easy">Fácil</string>
     <string name="voice_good">Bom</string>
     <string name="voice_hard">Difícil</string>

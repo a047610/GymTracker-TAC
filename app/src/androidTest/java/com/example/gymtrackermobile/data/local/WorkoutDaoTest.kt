@@ -93,7 +93,7 @@ class WorkoutDaoTest {
         assertTrue(dao.getPendingWithSets("u1").isEmpty())
     }
 
-    private val spoken = ConfirmedVoiceSet("e1", "Supino", 80.0, 3, 10, Feeling.GOOD)
+    private val spoken = ConfirmedVoiceSet("e1", "Supino", 80.0, 3, 10, Feeling.GOOD, 400L)
 
     private suspend fun saveVoice(recordId: String, now: Long = 500L) =
         dao.saveVoiceRecord(recordId, spoken, "u1", "Treino por voz", now)
@@ -105,7 +105,8 @@ class WorkoutDaoTest {
         assertEquals(VoiceSaveStatus.SAVED, saveVoice("r1").status)
 
         val saved = dao.getAllWithSets("u1").single { it.workout.name == "Treino por voz" }
-        assertEquals(500L, saved.workout.startedAt)
+        assertEquals(400L, saved.workout.startedAt)
+        assertEquals(listOf(400L, 401L, 402L), saved.sets.map { it.createdAt }.sorted())
         assertTrue(saved.workout.needsSync)
         assertEquals(listOf(1, 2, 3), saved.sets.map { it.setNumber }.sorted())
         assertTrue(saved.sets.all { it.feeling == Feeling.GOOD && it.weightKg == 80.0 && it.reps == 10 })

@@ -36,8 +36,9 @@ data class DraftSet(
     val weightKg: Double,
     val reps: Int,
     val isValid: Boolean = true,
-    /** Série já guardada: editar o treino mantém o id e a sensação. */
+    /** Série já guardada: editar o treino mantém o id, a hora e a sensação. */
     val savedId: String? = null,
+    val savedAt: Long? = null,
     val feeling: Feeling? = null
 )
 
@@ -129,6 +130,7 @@ class WorkoutEditorViewModel(application: Application) : AndroidViewModel(applic
                     weightKg = set.weightKg,
                     reps = set.reps,
                     savedId = set.id,
+                    savedAt = set.createdAt,
                     feeling = set.feeling
                 )
             }
@@ -168,7 +170,7 @@ class WorkoutEditorViewModel(application: Application) : AndroidViewModel(applic
         }
         val last = current.lastOrNull { it.exerciseId == exerciseId } ?: return
         val updated = current.toMutableList()
-        updated.add(current.indexOf(last) + 1, last.copy(key = nextKey++, isValid = true, savedId = null, feeling = null))
+        updated.add(current.indexOf(last) + 1, last.copy(key = nextKey++, isValid = true, savedId = null, savedAt = null, feeling = null))
         updateSets(updated)
     }
 
@@ -236,7 +238,7 @@ class WorkoutEditorViewModel(application: Application) : AndroidViewModel(applic
                     setNumber = number,
                     weightKg = draft.weightKg,
                     reps = draft.reps,
-                    createdAt = now + index,
+                    createdAt = draft.savedAt ?: (now + index),
                     feeling = draft.feeling
                 )
             }

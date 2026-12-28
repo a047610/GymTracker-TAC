@@ -145,4 +145,29 @@ class VoiceSetParserTest {
         assertEquals(Feeling.PAIN, parse("foi fácil mas tive dor no ombro").feeling)
         assertEquals(Feeling.GOOD, parse("senti-me bem, sem dores").feeling)
     }
+
+    @Test
+    fun shortPhraseWithoutUnitsGivesRepsAndWeight() {
+        assertEquals(VoiceSet(weightKg = 60.0, reps = 8), VoiceSetParser.parse("8 com 60"))
+        assertEquals(VoiceSet(weightKg = 22.5, reps = 10), VoiceSetParser.parse("dez com 22,5 quilos"))
+        assertEquals(
+            VoiceSet(weightKg = 80.0, reps = 7, feeling = Feeling.HARD),
+            VoiceSetParser.parse("Última série, 7 com 80, foi difícil")
+        )
+        assertEquals(
+            VoiceSet(exercise = "leg press", weightKg = 80.0, reps = 10),
+            VoiceSetParser.parse("Leg press, 10 com 80 quilos")
+        )
+        assertEquals(VoiceSet(reps = 6), VoiceSetParser.parse("mais 6 repetições"))
+    }
+
+    @Test
+    fun shortFormDoesNotOverrideWhatWasSaidWithUnits() {
+        assertEquals(
+            VoiceSet(weightKg = 15.0, reps = 12, sets = 3),
+            VoiceSetParser.parse("3 séries de 12 com 15 quilos")
+        )
+        // Continua sem adivinhar um número sozinho
+        assertEquals(VoiceSet(exercise = "supino"), VoiceSetParser.parse("supino 80"))
+    }
 }

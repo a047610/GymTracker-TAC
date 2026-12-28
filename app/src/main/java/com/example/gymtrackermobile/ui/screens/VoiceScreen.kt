@@ -216,9 +216,11 @@ private fun DraftCard(
 
             FieldTitle(R.string.voice_exercise, VoiceField.EXERCISE in missing)
             draft.exercise?.let {
-                Text(it.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(setTitle(draft, it.name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
-            if (draft.exercise == null && draft.candidates.isNotEmpty()) {
+            if (VoiceField.EXERCISE in draft.suggested) SuggestionNote(R.string.voice_suggested_exercise)
+            if (VoiceField.WEIGHT in draft.suggested) SuggestionNote(R.string.voice_suggested_weight)
+            if ((draft.exercise == null || VoiceField.EXERCISE in draft.suggested) && draft.candidates.isNotEmpty()) {
                 Text(stringResource(R.string.voice_candidates))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     draft.candidates.forEach { candidate ->
@@ -244,6 +246,7 @@ private fun DraftCard(
                     value = draft.weightText,
                     labelRes = R.string.editor_weight,
                     isMissing = VoiceField.WEIGHT in missing,
+                    isSuggested = VoiceField.WEIGHT in draft.suggested,
                     keyboardType = KeyboardType.Decimal,
                     onChange = { text -> onEdit { it.copy(weightText = text) } },
                     modifier = Modifier.weight(1f)
@@ -252,6 +255,7 @@ private fun DraftCard(
                     value = draft.setsText,
                     labelRes = R.string.voice_sets,
                     isMissing = VoiceField.SETS in missing,
+                    isSuggested = VoiceField.SETS in draft.suggested,
                     onChange = { text -> onEdit { it.copy(setsText = text) } },
                     modifier = Modifier.weight(1f)
                 )
@@ -264,12 +268,16 @@ private fun DraftCard(
                 )
             }
 
-            FieldTitle(R.string.voice_feeling, VoiceField.FEELING in missing)
+            Text(
+                text = stringResource(R.string.voice_feeling) + " · " + stringResource(R.string.voice_optional),
+                style = MaterialTheme.typography.labelLarge
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 feelingLabels.forEach { (feeling, labelRes) ->
                     FilterChip(
                         selected = draft.feeling == feeling,
-                        onClick = { onEdit { it.copy(feeling = feeling) } },
+                        // Tocar outra vez retira a sensação
+                        onClick = { onEdit { it.copy(feeling = feeling.takeIf { f -> f != it.feeling }) } },
                         label = { Text(stringResource(labelRes)) }
                     )
                 }
@@ -302,6 +310,27 @@ private fun DraftCard(
     }
 }
 
+/** "Série 3 de Leg Press" ou "Séries 1 a 3 de Leg Press". */
+@Composable
+private fun setTitle(draft: VoiceDraft, exerciseName: String): String {
+    val first = draft.firstSetNumber
+    val count = draft.sets
+    return when {
+        first == null || count == null -> exerciseName
+        count == 1 -> stringResource(R.string.voice_set_number, first, exerciseName)
+        else -> stringResource(R.string.voice_set_range, first, first + count - 1, exerciseName)
+    }
+}
+
+@Composable
+private fun SuggestionNote(textRes: Int) {
+    Text(
+        text = stringResource(textRes),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.tertiary
+    )
+}
+
 @Composable
 private fun FieldTitle(labelRes: Int, isMissing: Boolean) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -323,6 +352,7 @@ private fun NumberField(
     isMissing: Boolean,
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    isSuggested: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Number
 ) {
     OutlinedTextField(
@@ -330,7 +360,12 @@ private fun NumberField(
         onValueChange = onChange,
         label = { Text(stringResource(labelRes), maxLines = 1) },
         isError = isMissing,
-        supportingText = { if (isMissing) Text(stringResource(R.string.voice_missing)) },
+        supportingText = {
+            when {
+                isMissing -> Text(stringResource(R.string.voice_missing))
+                isSuggested -> Text(stringResource(R.string.voice_suggestion))
+            }
+        },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         modifier = modifier

@@ -3,6 +3,7 @@ package com.example.gymtrackermobile.data.local
 import com.example.gymtrackermobile.voice.ConfirmedVoiceSet
 import com.example.gymtrackermobile.voice.VoiceSaveStatus
 import com.example.gymtrackermobile.voice.VoiceStore
+import com.example.gymtrackermobile.voice.WorkoutProgress
 
 class RoomVoiceStore(
     private val dao: WorkoutDao,
@@ -19,4 +20,7 @@ class RoomVoiceStore(
         if (result.status == VoiceSaveStatus.SAVED) result.workoutId?.let { onSaved(it) }
         return result.status
     }
+
+    override suspend fun progress(): WorkoutProgress =
+        WorkoutProgress.of(dao.findInProgress(userId)?.let { dao.getSets(it.id) }.orEmpty())
 }

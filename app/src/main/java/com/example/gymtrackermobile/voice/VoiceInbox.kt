@@ -13,6 +13,7 @@ enum class VoiceSaveStatus { SAVED, ALREADY_SAVED, WORKOUT_FULL }
 interface VoiceStore {
     suspend fun isSaved(recordId: String): Boolean
     suspend fun save(recordId: String, set: ConfirmedVoiceSet): VoiceSaveStatus
+    suspend fun progress(): WorkoutProgress
 }
 
 /** O mesmo registo dá sempre os mesmos ids: gravar duas vezes não cria séries a dobrar. */
@@ -25,14 +26,17 @@ class VoiceInbox(
     private val store: VoiceStore,
     private val catalog: List<ExerciseEntity>
 ) {
-    private val byId = linkedMapOf<String, VoiceDraft>()
+    private val byId = mutableMapOf<String, VoiceDraft>()
+    private var progress = WorkoutProgress()
     private val discarded = mutableSetOf<String>()
 
-    val drafts: List<VoiceDraft> get() = byId.values.toList()
+    /** Por ordem de criação, que é a ordem em que as séries foram feitas. */
+    val drafts: List<VoiceDraft> get() = byId.values.sortedBy { it.createdAt }
 
     suspend fun refresh() {
         val records = api.pending().filterNot { it.id in discarded }
         byId.keys.retainAll(records.map { it.id }.toSet())
+        progress = store.progress()
         for (record in records) {
             when {
                 // Já gravado, mas a ponte não chegou a saber: só se repete o aviso.
@@ -42,16 +46,25 @@ class VoiceInbox(
                 }
                 // O que o utilizador já editou não é substituído.
                 record.id !in byId && record.id !in discarded -> {
-                    val draft = VoiceDraft.from(record.id, record.texto.orEmpty(), catalog)
-                    byId[record.id] = draft
+                    byId[record.id] =
+                        VoiceDraft.from(record.id, record.texto.orEmpty(), record.criadoEm, catalog)
+                    updateSuggestions()
+                    val draft = byId.getValue(record.id)
                     api.sendReading(record.id, BridgeReading(draft.summary(), draft.missing.isEmpty()))
                 }
             }
         }
+        updateSuggestions()
     }
 
     fun edit(recordId: String, change: (VoiceDraft) -> VoiceDraft) {
-        byId[recordId]?.let { byId[recordId] = change(it) }
+        byId[recordId]?.let { byId[recordId] = it.edit(change) }
+        updateSuggestions()
+    }
+
+    /** Mudar, confirmar ou descartar um cartão pode mudar o que se propõe nos seguintes. */
+    private fun updateSuggestions() {
+        SetGrouping.suggestAll(drafts, progress, catalog).forEach { byId[it.recordId] = it }
     }
 
     /** Devolve null se ainda faltarem campos. */
@@ -60,6 +73,8 @@ class VoiceInbox(
         val status = store.save(recordId, set)
         if (status == VoiceSaveStatus.WORKOUT_FULL) return status
         byId.remove(recordId)
+        progress = store.progress()
+        updateSuggestions()
         try {
             sendState(recordId, BridgeState.CONFIRMED)
         } catch (_: IOException) {
@@ -73,6 +88,7 @@ class VoiceInbox(
         sendState(recordId, BridgeState.REJECTED)
         discarded += recordId
         byId.remove(recordId)
+        updateSuggestions()
     }
 
     private suspend fun sendState(recordId: String, state: String) {
