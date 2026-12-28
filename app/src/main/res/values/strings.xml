@@ -77,6 +77,20 @@
     <string name="action_forgot_password">Esqueci-me da palavra-passe</string>
     <string name="auth_reset_sent">Se existir uma conta com este email, enviámos as instruções para repor a palavra-passe.</string>
 
+    <string name="workouts_action_report">Ver resumo</string>
+    <string name="report_title">Resumo do treino</string>
+    <string name="report_date_volume">%1$s · volume total %2$s kg</string>
+    <string name="report_set">Série %1$d: %2$s</string>
+    <string name="report_reps_weight">%1$d × %2$s kg</string>
+    <string name="report_best_volume">Melhor série: %1$s · volume %2$s kg</string>
+    <string name="report_previous">Sessão anterior, %1$s: melhor série %2$s · volume %3$s kg</string>
+    <string name="report_no_previous">Primeira sessão registada deste exercício.</string>
+    <string name="report_advice_up">Próxima vez: experimenta %1$s kg</string>
+    <string name="report_advice_hold">Próxima vez: mantém %1$s kg</string>
+    <string name="report_advice_down">Próxima vez: desce para %1$s kg</string>
+    <string name="report_advice_stop">Próxima vez: não faças este exercício com dor</string>
+    <string name="report_advice_none">Próxima vez: sem sugestão de peso</string>
+
     <string name="voice_title">Registo por voz</string>
     <string name="voice_waiting">À espera. Diz a série ao assistente, por exemplo: \"leg press, 3 séries de 10 com 80 quilos, foi fácil\".</string>
     <string name="voice_connected">Ligado à ponte</string>

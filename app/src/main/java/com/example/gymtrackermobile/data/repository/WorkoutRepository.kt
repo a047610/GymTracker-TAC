@@ -8,12 +8,15 @@ import com.example.gymtrackermobile.model.WorkoutLimits
 import com.example.gymtrackermobile.model.WorkoutSetEntity
 import com.example.gymtrackermobile.model.WorkoutSummary
 import com.example.gymtrackermobile.model.WorkoutWithSets
+import com.example.gymtrackermobile.progress.WorkoutReport
+import com.example.gymtrackermobile.progress.WorkoutReporter
 import com.example.gymtrackermobile.voice.VoiceStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Vive tanto como a app: o envio continua mesmo que o ecrã feche. */
@@ -30,6 +33,10 @@ class WorkoutRepository(
 
     suspend fun getWorkoutWithSets(workoutId: String, userId: String): WorkoutWithSets? =
         dao.observeWorkoutWithSets(workoutId, userId).first()
+
+    fun observeReport(workoutId: String, userId: String): Flow<WorkoutReport?> =
+        dao.observeWorkoutWithSets(workoutId, userId)
+            .map { workout -> workout?.let { WorkoutReporter.report(it, dao.getAllWithSets(userId)) } }
 
     suspend fun save(workout: WorkoutEntity, sets: List<WorkoutSetEntity>, currentUserId: String): Result<String> {
         if (workout.userId != currentUserId || currentUserId.isBlank()) {

@@ -21,6 +21,7 @@ import com.example.gymtrackermobile.ui.screens.CatalogScreen
 import com.example.gymtrackermobile.ui.screens.HomeScreen
 import com.example.gymtrackermobile.ui.screens.VoiceScreen
 import com.example.gymtrackermobile.ui.screens.WorkoutEditorScreen
+import com.example.gymtrackermobile.ui.screens.WorkoutReportScreen
 import com.example.gymtrackermobile.ui.screens.WorkoutsScreen
 import com.example.gymtrackermobile.viewmodel.AuthViewModel
 import kotlinx.coroutines.launch
@@ -115,8 +116,12 @@ fun AppNavHost(
         composable(Routes.WORKOUTS) {
             WorkoutsScreen(
                 onCreate = { navController.navigate(Routes.workoutEditor(NEW_WORKOUT_ID)) },
-                onEdit = { id -> navController.navigate(Routes.workoutEditor(id)) }
+                onEdit = { id -> navController.navigate(Routes.workoutEditor(id)) },
+                onReport = { id -> navController.navigate(Routes.workoutReport(id)) }
             )
+        }
+        composable(Routes.WORKOUT_REPORT) { entry ->
+            WorkoutReportScreen(workoutId = entry.arguments?.getString("workoutId").orEmpty())
         }
         composable(
             route = Routes.WORKOUT_EDITOR,

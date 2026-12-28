@@ -43,6 +43,7 @@ import java.util.Locale
 fun WorkoutsScreen(
     onCreate: () -> Unit,
     onEdit: (String) -> Unit,
+    onReport: (String) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: WorkoutsViewModel = viewModel()
 ) {
@@ -91,6 +92,7 @@ fun WorkoutsScreen(
                         onStart = { viewModel.start(workout.id) },
                         onFinish = { viewModel.finish(workout.id) },
                         onEdit = { onEdit(workout.id) },
+                        onReport = { onReport(workout.id) },
                         onDuplicate = { viewModel.duplicate(workout.id) },
                         onDelete = { pendingDelete = workout }
                     )
@@ -130,6 +132,7 @@ private fun WorkoutCard(
     onStart: () -> Unit,
     onFinish: () -> Unit,
     onEdit: () -> Unit,
+    onReport: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -173,7 +176,19 @@ private fun WorkoutCard(
                 ),
                 style = MaterialTheme.typography.bodyMedium
             )
-            Text(text = date, style = MaterialTheme.typography.bodySmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = date, style = MaterialTheme.typography.bodySmall)
+                // Um rascunho ainda não foi feito: não há o que resumir.
+                if (status != WorkoutStatus.DRAFT) {
+                    TextButton(onClick = onReport) {
+                        Text(stringResource(R.string.workouts_action_report))
+                    }
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (status) {
