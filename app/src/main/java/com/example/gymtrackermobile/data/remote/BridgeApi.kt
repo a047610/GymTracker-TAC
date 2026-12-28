@@ -15,7 +15,8 @@ data class BridgeRecord(val id: String, val texto: String?, val criadoEm: Long)
 
 data class BridgeReading(val resumo: String, val completo: Boolean)
 
-data class BridgeState(val estado: String) {
+/** mensagem: o que a placa mostra em vez de "Registado!" ou "Descartado.". */
+data class BridgeState(val estado: String, val mensagem: String? = null) {
     companion object {
         const val CONFIRMED = "confirmado"
         const val REJECTED = "rejeitado"

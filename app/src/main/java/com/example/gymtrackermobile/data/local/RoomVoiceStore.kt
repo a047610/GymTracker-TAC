@@ -1,5 +1,9 @@
 package com.example.gymtrackermobile.data.local
 
+import com.example.gymtrackermobile.progress.WeightAdvice
+import com.example.gymtrackermobile.progress.WeightAdvisor
+import com.example.gymtrackermobile.progress.sessions
+import com.example.gymtrackermobile.progress.setsOf
 import com.example.gymtrackermobile.voice.ConfirmedVoiceSet
 import com.example.gymtrackermobile.voice.VoiceSaveStatus
 import com.example.gymtrackermobile.voice.VoiceStore
@@ -23,4 +27,7 @@ class RoomVoiceStore(
 
     override suspend fun progress(): WorkoutProgress =
         WorkoutProgress.of(dao.findInProgress(userId)?.let { dao.getSets(it.id) }.orEmpty())
+
+    override suspend fun advice(exerciseId: String): WeightAdvice =
+        WeightAdvisor.advise(dao.getAllWithSets(userId).sessions().setsOf(exerciseId))
 }

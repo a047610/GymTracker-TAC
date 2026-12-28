@@ -87,7 +87,7 @@ def test_frase_chega_a_app_e_a_confirmacao_volta_a_placa(tmp_path):
             assert await a.enviar(f"/registos/{id_}/estado", estado="confirmado", mensagem="Próximo: 82,5 kg") == 200
             msgs = await placa
             assert textos(msgs) == ["Leg Press 3x10 80 kg", "Próximo: 82,5 kg"]
-            assert olhos(msgs) == ["happy", "happy"]
+            assert olhos(msgs) == ["happy", "laughing"]
             assert await a.pendentes() == []
     asyncio.run(cenario())
 
@@ -115,6 +115,36 @@ def test_voz_em_opus_chega_inteira_a_transcricao(tmp_path):
     (tmp_path / "r.wav").write_bytes(recebido[0])
     with wave.open(str(tmp_path / "r.wav")) as w:
         assert 2.0 <= w.getnframes() / w.getframerate() <= 4.6
+
+
+def test_pergunta_mostra_a_resposta_e_o_motivo_e_nao_fica_pendente(tmp_path):
+    async def cenario():
+        async with Ambiente(tmp_path) as a:
+            placa = asyncio.create_task(conversar(a.ota, "Que peso uso no leg press?", esperar=1))
+            while not (lista := await a.pendentes()):
+                await asyncio.sleep(0.01)
+            id_ = lista[0]["id"]
+            await a.enviar(f"/registos/{id_}/leitura", resumo="Leg Press: experimenta 82,5 kg.", completo=True)
+            await a.enviar(f"/registos/{id_}/estado", estado="rejeitado", mensagem="Da última vez, 80 kg foi fácil.")
+            assert textos(await placa) == ["Sobe: 82,5 kg", "Leg Press", "Da última vez, 80 kg foi fácil."]
+            assert await a.pendentes() == []
+    asyncio.run(cenario())
+
+
+def test_o_peso_aparece_primeiro_e_cabe_no_ecra_da_placa():
+    casos = {
+        "Leg Press: experimenta 87,5 kg.": ["Sobe: 87,5 kg", "Leg Press"],
+        "Barbell Bench Press - Medium Grip: mantém 80 kg.": ["Mantém: 80 kg", "Barbell Bench Press - Medium Grip"],
+        "Leg Press: desce para 77,5 kg.": ["Desce: 77,5 kg", "Leg Press"],
+        "Leg Press: não faças.": ["Não faças", "Leg Press"],
+        "Plank: sem sugestão.": ["Sem sugestão", "Plank"],
+        "Press: pausa: mantém 80 kg.": ["Mantém: 80 kg", "Press: pausa"],
+    }
+    for texto, esperado in casos.items():
+        assert p.para_a_placa(texto) == esperado
+        assert len(esperado[0]) <= 14
+    for outro in ("Leg Press, 10 reps, 85 kg, fácil. Confirma na app.", "Não sei qual é o exercício.", ""):
+        assert p.para_a_placa(outro) == [outro]
 
 
 # ---------- falhas ----------

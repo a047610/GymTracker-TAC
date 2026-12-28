@@ -3,6 +3,7 @@ package com.example.gymtrackermobile.voice
 import com.example.gymtrackermobile.data.remote.BridgeApi
 import com.example.gymtrackermobile.data.remote.parseBridgeAddress
 import com.example.gymtrackermobile.model.ExerciseEntity
+import com.example.gymtrackermobile.progress.WeightAdvisor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -33,6 +34,7 @@ class RealBridgeTest {
             return VoiceSaveStatus.SAVED
         }
         override suspend fun progress() = WorkoutProgress()
+        override suspend fun advice(exerciseId: String) = WeightAdvisor.advise(emptyList())
     }
 
     @Test

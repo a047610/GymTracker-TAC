@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import secrets
 import time
 import uuid
@@ -28,6 +29,19 @@ LER_S = 4.0              # tempo que a resposta fica no ecrã
 SEM_FALA_S = 30.0        # fecha a conversa se ninguém falar
 REPETIR_S = 15.0         # intervalo entre tentativas de transcrever o que ficou guardado
 log = logging.getLogger("ponte")
+
+# A placa tem uma só linha, no fundo de um ecrã redondo: um texto comprido fica com as pontas cortadas.
+CONSELHO = re.compile(r"(.+): (?:(experimenta|mantém|desce para) (\d+(?:,\d+)? kg)|(não faças|sem sugestão))\.")
+VERBO_CURTO = {"experimenta": "Sobe", "mantém": "Mantém", "desce para": "Desce"}
+
+
+def para_a_placa(texto):
+    """Parte um conselho de peso em textos curtos, com o peso primeiro. O resto fica como veio."""
+    conselho = CONSELHO.fullmatch(texto)
+    if not conselho:
+        return [texto]
+    exercicio, verbo, peso, sem_peso = conselho.groups()
+    return [f"{VERBO_CURTO[verbo]}: {peso}" if verbo else sem_peso.capitalize(), exercicio]
 
 
 def ler_config(caminho):
@@ -179,7 +193,8 @@ class Ponte:
         conversa = self.conversas.pop(r["id"], None)
         if conversa:
             texto = str(dados.get("mensagem", ""))[:200]
-            conversa.avisar("happy" if novo == "confirmado" else "neutral",
+            # "laughing" só aparece aqui: é a festa de um registo confirmado.
+            conversa.avisar("laughing" if novo == "confirmado" else "neutral",
                             texto or ("Registado!" if novo == "confirmado" else "Descartado."))
         return web.json_response({"ok": True})
 
@@ -201,6 +216,7 @@ class Conversa:
 
     async def mostrar(self, emocao, texto):
         """Põe a placa em modo 'a falar', sem som, só com os olhos e a legenda."""
+        log.info("na placa: %s", texto)
         await self.enviar(type="tts", state="start")
         await self.enviar(type="llm", emotion=emocao)
         await self.enviar(type="tts", state="sentence_start", text=texto)
@@ -327,7 +343,8 @@ class Conversa:
             return await self.mostrar("neutral", "Guardado. Abre a app para confirmar.")
         finally:
             del self.ponte.leituras[id_]
-        await self.mostrar("happy" if completo else "thinking", resumo)
+        for parte in para_a_placa(resumo):
+            await self.mostrar("happy" if completo else "thinking", parte)
 
 
 def main():

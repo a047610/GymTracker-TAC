@@ -4,6 +4,7 @@ import com.example.gymtrackermobile.data.remote.BridgeApi
 import com.example.gymtrackermobile.data.remote.BridgeReading
 import com.example.gymtrackermobile.data.remote.BridgeState
 import com.example.gymtrackermobile.model.ExerciseEntity
+import com.example.gymtrackermobile.progress.WeightAdvice
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.UUID
@@ -14,6 +15,7 @@ interface VoiceStore {
     suspend fun isSaved(recordId: String): Boolean
     suspend fun save(recordId: String, set: ConfirmedVoiceSet): VoiceSaveStatus
     suspend fun progress(): WorkoutProgress
+    suspend fun advice(exerciseId: String): WeightAdvice
 }
 
 /** O mesmo registo dá sempre os mesmos ids: gravar duas vezes não cria séries a dobrar. */
@@ -38,12 +40,14 @@ class VoiceInbox(
         byId.keys.retainAll(records.map { it.id }.toSet())
         progress = store.progress()
         for (record in records) {
+            val question = WeightQuestion.exerciseIn(record.texto.orEmpty())
             when {
                 // Já gravado, mas a ponte não chegou a saber: só se repete o aviso.
                 store.isSaved(record.id) -> {
                     byId.remove(record.id)
                     sendState(record.id, BridgeState.CONFIRMED)
                 }
+                question != null -> answer(record.id, question)
                 // O que o utilizador já editou não é substituído.
                 record.id !in byId && record.id !in discarded -> {
                     byId[record.id] =
@@ -55,6 +59,14 @@ class VoiceInbox(
             }
         }
         updateSuggestions()
+    }
+
+    /** Mostra a resposta na placa e fecha o pedido, sem cartão e sem gravar nada. */
+    private suspend fun answer(recordId: String, exercise: String) {
+        val answer = WeightQuestion.answer(exercise, catalog, store::advice)
+        api.sendReading(recordId, BridgeReading(answer.headline, answer.known))
+        // Para a ponte, um pedido que não gera séries fecha-se como "rejeitado".
+        sendState(recordId, BridgeState.REJECTED, answer.reason)
     }
 
     fun edit(recordId: String, change: (VoiceDraft) -> VoiceDraft) {
@@ -91,9 +103,9 @@ class VoiceInbox(
         updateSuggestions()
     }
 
-    private suspend fun sendState(recordId: String, state: String) {
+    private suspend fun sendState(recordId: String, state: String, message: String? = null) {
         try {
-            api.sendState(recordId, BridgeState(state))
+            api.sendState(recordId, BridgeState(state, message))
         } catch (e: HttpException) {
             // 409: a ponte já tinha fechado este registo, não há mais nada a dizer-lhe.
             if (e.code() != 409) throw e

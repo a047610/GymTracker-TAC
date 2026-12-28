@@ -6,6 +6,7 @@ import com.example.gymtrackermobile.data.remote.BridgeRecord
 import com.example.gymtrackermobile.data.remote.BridgeState
 import com.example.gymtrackermobile.model.ExerciseEntity
 import com.example.gymtrackermobile.model.WorkoutSetEntity
+import com.example.gymtrackermobile.progress.WeightAdvisor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +25,7 @@ class VoiceInboxTest {
         val open = mutableListOf<BridgeRecord>()
         val readings = mutableMapOf<String, BridgeReading>()
         val states = mutableListOf<Pair<String, String>>()
+        val messages = mutableListOf<String?>()
         var offline = false
 
         override suspend fun pending() = open.toList()
@@ -33,6 +35,7 @@ class VoiceInboxTest {
         override suspend fun sendState(id: String, state: BridgeState) {
             if (offline) throw IOException("sem rede")
             states += id to state.estado
+            messages += state.mensagem
             open.removeAll { it.id == id }
         }
     }
@@ -53,6 +56,8 @@ class VoiceInboxTest {
         }
         val sets = mutableListOf<WorkoutSetEntity>()
         override suspend fun progress() = WorkoutProgress.of(sets)
+        override suspend fun advice(exerciseId: String) =
+            WeightAdvisor.advise(listOf(sets.filter { it.exerciseId == exerciseId }))
     }
 
     private val bridge = FakeBridge()
@@ -202,6 +207,31 @@ class VoiceInboxTest {
         assertEquals("r2", inbox.drafts.single().recordId)
         assertEquals(2, inbox.drafts.single().firstSetNumber)
         assertEquals(1, store.sets.size)
+    }
+
+    @Test
+    fun questionIsAnsweredWithoutCardOrSet() = runBlocking {
+        hear("r1", "Leg press, 10 com 80 quilos, foi fácil", 0L)
+        inbox.refresh()
+        inbox.confirm("r1")
+        hear("p1", "Que peso uso no leg press?", minute)
+        inbox.refresh()
+
+        assertEquals(BridgeReading("Leg Press: experimenta 82,5 kg.", true), bridge.readings["p1"])
+        assertEquals("Da última vez, 80 kg foi fácil.", bridge.messages.last())
+        assertEquals("p1" to "rejeitado", bridge.states.last())
+        assertTrue(inbox.drafts.isEmpty())
+        assertEquals(1, store.sets.size)
+    }
+
+    @Test
+    fun questionThatCannotBeAnsweredDoesNotInventAWeight() = runBlocking {
+        hear("p1", "Que peso uso no leg press?")
+        hear("p2", "Que peso devo usar?")
+        inbox.refresh()
+        assertEquals(BridgeReading("Leg Press: sem sugestão.", false), bridge.readings["p1"])
+        assertEquals(BridgeReading("Não sei qual é o exercício.", false), bridge.readings["p2"])
+        assertTrue(bridge.open.isEmpty())
     }
 
     @Test
