@@ -76,4 +76,35 @@
 
     <string name="action_forgot_password">Esqueci-me da palavra-passe</string>
     <string name="auth_reset_sent">Se existir uma conta com este email, enviámos as instruções para repor a palavra-passe.</string>
+
+    <string name="voice_title">Registo por voz</string>
+    <string name="voice_waiting">À espera. Diz a série ao assistente, por exemplo: \"leg press, 3 séries de 10 com 80 quilos, foi fácil\".</string>
+    <string name="voice_connected">Ligado à ponte</string>
+    <string name="voice_connecting">A ligar à ponte…</string>
+    <string name="voice_offline">Sem ligação à ponte. Confirma que está ligada e que o telemóvel está na mesma rede.</string>
+    <string name="voice_wrong_token">A ponte recusou o código. Volta a escrevê-lo em Ligação.</string>
+    <string name="voice_heard">Ouvi: “%1$s”</string>
+    <string name="voice_more_waiting">Mais %1$d à espera</string>
+    <string name="voice_exercise">Exercício</string>
+    <string name="voice_choose_exercise">Escolher exercício</string>
+    <string name="voice_change_exercise">Mudar exercício</string>
+    <string name="voice_candidates">Qual destes?</string>
+    <string name="voice_sets">Séries</string>
+    <string name="voice_feeling">Sensação</string>
+    <string name="voice_missing">Falta</string>
+    <string name="voice_easy">Fácil</string>
+    <string name="voice_good">Bom</string>
+    <string name="voice_hard">Difícil</string>
+    <string name="voice_pain">Dor</string>
+    <string name="voice_confirm">Confirmar</string>
+    <string name="voice_discard">Descartar</string>
+    <string name="voice_saved">Séries gravadas no treino.</string>
+    <string name="voice_workout_full">O treino em curso atingiu o limite de séries. Conclui-o antes de confirmar.</string>
+    <string name="voice_error">Não foi possível concluir. Tenta outra vez.</string>
+    <string name="voice_connection">Ligação</string>
+    <string name="voice_address">Endereço da ponte (ex.: 192.168.1.5)</string>
+    <string name="voice_token">Código da app (TOKEN_APP)</string>
+    <string name="voice_token_kept">Deixa vazio para manter o código guardado.</string>
+    <string name="voice_address_invalid">Endereço inválido. Usa o endereço do PC na rede local.</string>
+    <string name="voice_token_required">Escreve o código.</string>
 </resources>

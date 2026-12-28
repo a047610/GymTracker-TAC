@@ -4,7 +4,11 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.gymtrackermobile.model.WorkoutEntity
+import com.example.gymtrackermobile.model.WorkoutLimits
 import com.example.gymtrackermobile.model.WorkoutSetEntity
+import com.example.gymtrackermobile.voice.ConfirmedVoiceSet
+import com.example.gymtrackermobile.voice.Feeling
+import com.example.gymtrackermobile.voice.VoiceSaveStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -87,6 +91,57 @@ class WorkoutDaoTest {
 
         dao.markSynced("a", "u1", 200L)
         assertTrue(dao.getPendingWithSets("u1").isEmpty())
+    }
+
+    private val spoken = ConfirmedVoiceSet("e1", "Supino", 80.0, 3, 10, Feeling.GOOD)
+
+    private suspend fun saveVoice(recordId: String, now: Long = 500L) =
+        dao.saveVoiceRecord(recordId, spoken, "u1", "Treino por voz", now)
+
+    @Test
+    fun voiceRecordStartsAWorkoutWhenThereIsNone() = runBlocking {
+        dao.saveWorkoutWithSets(workout("rascunho"), emptyList())
+
+        assertEquals(VoiceSaveStatus.SAVED, saveVoice("r1").status)
+
+        val saved = dao.getAllWithSets("u1").single { it.workout.name == "Treino por voz" }
+        assertEquals(500L, saved.workout.startedAt)
+        assertTrue(saved.workout.needsSync)
+        assertEquals(listOf(1, 2, 3), saved.sets.map { it.setNumber }.sorted())
+        assertTrue(saved.sets.all { it.feeling == Feeling.GOOD && it.weightKg == 80.0 && it.reps == 10 })
+    }
+
+    @Test
+    fun voiceRecordJoinsTheWorkoutInProgress() = runBlocking {
+        dao.saveFromRemote(workout("a").copy(startedAt = 100L), listOf(set("s1", "a", 60.0, 12)))
+
+        saveVoice("r1")
+
+        val saved = dao.getAllWithSets("u1").single()
+        assertEquals("a", saved.workout.id)
+        assertEquals(listOf(1, 2, 3, 4), saved.sets.map { it.setNumber }.sorted())
+        assertTrue(saved.workout.needsSync)
+    }
+
+    @Test
+    fun repeatedVoiceRecordIsNotDuplicated() = runBlocking {
+        saveVoice("r1")
+        assertEquals(VoiceSaveStatus.ALREADY_SAVED, saveVoice("r1", now = 900L).status)
+        assertEquals(3, dao.getAllWithSets("u1").single().sets.size)
+
+        // Nem mesmo depois de o treino ser concluído
+        dao.finishWorkout(dao.getAllWithSets("u1").single().workout.id, "u1", 950L)
+        assertEquals(VoiceSaveStatus.ALREADY_SAVED, saveVoice("r1", now = 1000L).status)
+        assertEquals(1, dao.getAllWithSets("u1").size)
+    }
+
+    @Test
+    fun voiceRecordDoesNotExceedTheWorkoutLimit() = runBlocking {
+        val almostFull = (1..WorkoutLimits.MAX_SETS_PER_WORKOUT - 2).map { set("s$it", "a", 60.0, 12) }
+        dao.saveWorkoutWithSets(workout("a").copy(startedAt = 100L), almostFull)
+
+        assertEquals(VoiceSaveStatus.WORKOUT_FULL, saveVoice("r1").status)
+        assertEquals(almostFull.size, dao.countSets("a"))
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.example.gymtrackermobile.data.repository
 
+import com.example.gymtrackermobile.data.local.RoomVoiceStore
 import com.example.gymtrackermobile.data.local.WorkoutDao
 import com.example.gymtrackermobile.data.remote.FirestoreRemoteDataSource
 import com.example.gymtrackermobile.model.WorkoutEntity
@@ -7,6 +8,7 @@ import com.example.gymtrackermobile.model.WorkoutLimits
 import com.example.gymtrackermobile.model.WorkoutSetEntity
 import com.example.gymtrackermobile.model.WorkoutSummary
 import com.example.gymtrackermobile.model.WorkoutWithSets
+import com.example.gymtrackermobile.voice.VoiceStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -97,6 +99,12 @@ class WorkoutRepository(
         }
         return newId
     }
+
+    /** Grava os registos de voz e envia o treino para o Firestore, como nas outras mudanças. */
+    fun voiceStore(userId: String, newWorkoutName: String): VoiceStore =
+        RoomVoiceStore(dao, userId, newWorkoutName) { workoutId ->
+            getWorkoutWithSets(workoutId, userId)?.let { pushInBackground(userId, it) }
+        }
 
     /**
      * Envia sem bloquear quem chama. Sem rede, o Firestore só responde quando ela voltar;
