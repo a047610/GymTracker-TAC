@@ -15,6 +15,7 @@ import com.example.gymtrackermobile.model.WorkoutLimits
 import com.example.gymtrackermobile.model.WorkoutSetEntity
 import com.example.gymtrackermobile.model.totalVolume
 import com.example.gymtrackermobile.repository.ExerciseRepository
+import com.example.gymtrackermobile.voice.Feeling
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 
 data class DraftSet(
@@ -33,7 +35,10 @@ data class DraftSet(
     val exerciseName: String,
     val weightKg: Double,
     val reps: Int,
-    val isValid: Boolean = true
+    val isValid: Boolean = true,
+    /** Série já guardada: editar o treino mantém o id e a sensação. */
+    val savedId: String? = null,
+    val feeling: Feeling? = null
 )
 
 data class EditorUiState(
@@ -122,7 +127,9 @@ class WorkoutEditorViewModel(application: Application) : AndroidViewModel(applic
                     exerciseId = set.exerciseId,
                     exerciseName = set.exerciseName,
                     weightKg = set.weightKg,
-                    reps = set.reps
+                    reps = set.reps,
+                    savedId = set.id,
+                    feeling = set.feeling
                 )
             }
             _state.update {
@@ -161,7 +168,7 @@ class WorkoutEditorViewModel(application: Application) : AndroidViewModel(applic
         }
         val last = current.lastOrNull { it.exerciseId == exerciseId } ?: return
         val updated = current.toMutableList()
-        updated.add(current.indexOf(last) + 1, last.copy(key = nextKey++, isValid = true))
+        updated.add(current.indexOf(last) + 1, last.copy(key = nextKey++, isValid = true, savedId = null, feeling = null))
         updateSets(updated)
     }
 
@@ -222,13 +229,15 @@ class WorkoutEditorViewModel(application: Application) : AndroidViewModel(applic
                 val number = (counters[draft.exerciseId] ?: 0) + 1
                 counters[draft.exerciseId] = number
                 WorkoutSetEntity(
+                    id = draft.savedId ?: UUID.randomUUID().toString(),
                     workoutId = workout.id,
                     exerciseId = draft.exerciseId,
                     exerciseName = draft.exerciseName,
                     setNumber = number,
                     weightKg = draft.weightKg,
                     reps = draft.reps,
-                    createdAt = now + index
+                    createdAt = now + index,
+                    feeling = draft.feeling
                 )
             }
             try {

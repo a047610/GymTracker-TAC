@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.example.gymtrackermobile.voice.Feeling
 import java.util.UUID
 
 @Entity(
@@ -26,5 +27,7 @@ data class WorkoutSetEntity(
     val setNumber: Int,
     val weightKg: Double,
     val reps: Int,
-    val createdAt: Long
+    val createdAt: Long,
+    /** Só existe nas séries registadas por voz. */
+    val feeling: Feeling? = null
 )

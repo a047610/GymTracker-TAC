@@ -3,6 +3,7 @@ package com.example.gymtrackermobile.data.remote
 import com.example.gymtrackermobile.model.WorkoutEntity
 import com.example.gymtrackermobile.model.WorkoutSetEntity
 import com.example.gymtrackermobile.model.WorkoutWithSets
+import com.example.gymtrackermobile.voice.Feeling
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestoreSettings
@@ -10,6 +11,39 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+
+internal fun WorkoutSetEntity.toRemoteMap(): Map<String, Any?> = mapOf(
+    "id" to id,
+    "workoutId" to workoutId,
+    "exerciseId" to exerciseId,
+    "exerciseName" to exerciseName,
+    "setNumber" to setNumber,
+    "weightKg" to weightKg,
+    "reps" to reps,
+    "createdAt" to createdAt,
+    "feeling" to feeling?.name
+)
+
+/** Os documentos antigos não têm "feeling": fica a null, tal como um valor desconhecido. */
+internal fun remoteMapToSet(
+    map: Map<String, Any?>,
+    workoutId: String,
+    defaultCreatedAt: Long
+): WorkoutSetEntity? {
+    val setId = map["id"] as? String ?: return null
+    val exerciseId = map["exerciseId"] as? String ?: return null
+    return WorkoutSetEntity(
+        id = setId,
+        workoutId = workoutId,
+        exerciseId = exerciseId,
+        exerciseName = map["exerciseName"] as? String ?: "",
+        setNumber = (map["setNumber"] as? Long)?.toInt() ?: 1,
+        weightKg = (map["weightKg"] as? Number)?.toDouble() ?: 0.0,
+        reps = (map["reps"] as? Long)?.toInt() ?: 0,
+        createdAt = map["createdAt"] as? Long ?: defaultCreatedAt,
+        feeling = Feeling.entries.find { it.name == map["feeling"] }
+    )
+}
 
 class FirestoreRemoteDataSource(
     private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance()
@@ -32,18 +66,7 @@ class FirestoreRemoteDataSource(
             .collection("workouts")
             .document(workout.id)
 
-        val setsData = workoutWithSets.sets.map { set ->
-            mapOf(
-                "id" to set.id,
-                "workoutId" to set.workoutId,
-                "exerciseId" to set.exerciseId,
-                "exerciseName" to set.exerciseName,
-                "setNumber" to set.setNumber,
-                "weightKg" to set.weightKg,
-                "reps" to set.reps,
-                "createdAt" to set.createdAt
-            )
-        }
+        val setsData = workoutWithSets.sets.map { it.toRemoteMap() }
 
         val data = mapOf(
             "id" to workout.id,
@@ -126,27 +149,8 @@ class FirestoreRemoteDataSource(
                     )
 
                     @Suppress("UNCHECKED_CAST")
-                    val rawSets = doc.get("sets") as? List<Map<String, Any>> ?: emptyList()
-                    val sets = rawSets.mapNotNull { map ->
-                        val setId = map["id"] as? String ?: return@mapNotNull null
-                        val exerciseId = map["exerciseId"] as? String ?: return@mapNotNull null
-                        val exerciseName = map["exerciseName"] as? String ?: ""
-                        val setNumber = (map["setNumber"] as? Long)?.toInt() ?: 1
-                        val weightKg = (map["weightKg"] as? Number)?.toDouble() ?: 0.0
-                        val reps = (map["reps"] as? Long)?.toInt() ?: 0
-                        val setCreatedAt = (map["createdAt"] as? Long) ?: createdAt
-
-                        WorkoutSetEntity(
-                            id = setId,
-                            workoutId = id,
-                            exerciseId = exerciseId,
-                            exerciseName = exerciseName,
-                            setNumber = setNumber,
-                            weightKg = weightKg,
-                            reps = reps,
-                            createdAt = setCreatedAt
-                        )
-                    }
+                    val rawSets = doc.get("sets") as? List<Map<String, Any?>> ?: emptyList()
+                    val sets = rawSets.mapNotNull { remoteMapToSet(it, workoutId = id, defaultCreatedAt = createdAt) }
 
                     WorkoutWithSets(workout = workout, sets = sets)
                 }

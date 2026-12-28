@@ -49,6 +49,31 @@ class MigrationTest {
         db.close()
     }
 
+    @Test
+    fun migration4To5KeepsSetsWithoutFeeling() {
+        helper.createDatabase(DB_NAME, 4).use { db ->
+            db.execSQL(
+                "INSERT INTO workouts (id, userId, name, createdAt, updatedAt, needsSync) " +
+                        "VALUES ('w1', 'u1', 'Peito', 100, 200, 0)"
+            )
+            db.execSQL(
+                "INSERT INTO workout_sets " +
+                        "(id, workoutId, exerciseId, exerciseName, setNumber, weightKg, reps, createdAt) " +
+                        "VALUES ('s1', 'w1', 'e1', 'Supino', 1, 80.0, 10, 100)"
+            )
+        }
+
+        val db = helper.runMigrationsAndValidate(DB_NAME, 5, true, MIGRATION_4_5)
+
+        db.query("SELECT weightKg, reps, feeling FROM workout_sets WHERE id = 's1'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(80.0, c.getDouble(0), 0.001)
+            assertEquals(10, c.getInt(1))
+            assertTrue(c.isNull(2))
+        }
+        db.close()
+    }
+
     private companion object {
         const val DB_NAME = "migration-test.db"
     }
