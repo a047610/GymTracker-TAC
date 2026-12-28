@@ -56,7 +56,7 @@ object VoiceSetParser {
 
     private val FILLER = setOf(
         "a", "o", "e", "de", "do", "da", "no", "na", "com", "em", "um", "uma", "x", "por", "para",
-        "fiz", "fazer", "foi", "senti", "sinto", "me", "eu", "agora", "hoje", "muito", "mais",
+        "acabei", "acabamos", "fiz", "fizemos", "fazer", "foi", "senti", "sinto", "me", "eu", "agora", "hoje", "muito", "mais",
         "bocado", "pouco", "estava", "esteve", "correu", "cada", "nao", "mas", "regista", "sensacao"
     )
 

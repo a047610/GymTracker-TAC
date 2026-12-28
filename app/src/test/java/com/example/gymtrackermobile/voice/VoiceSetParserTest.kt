@@ -69,6 +69,13 @@ class VoiceSetParserTest {
     }
 
     @Test
+    fun openingWordsAreNotPartOfTheExercise() {
+        for (opening in listOf("Acabei", "Acabei de fazer", "Acabámos de fazer", "Fiz", "Fizemos")) {
+            assertEquals("curl martelo", parse("$opening curl martelo, 3 séries de 12 com 15 quilos").exercise)
+        }
+    }
+
+    @Test
     fun deadliftKeepsTheWordPesoInItsName() {
         val set = parse("peso morto, peso 100, 5 repetições")
         assertEquals("peso morto", set.exercise)

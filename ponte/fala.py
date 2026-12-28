@@ -10,7 +10,8 @@ import av
 
 TAXA = 16000          # amostras por segundo que a placa envia
 QUADRO_S = 0.06       # cada pacote Opus da placa tem 60 ms
-SILENCIO_S = 1.2      # pausa que termina a frase
+SILENCIO_S = 2.0      # pausa que termina a frase
+VOZ_MINIMA = 80.0     # volume abaixo do qual nunca é voz
 MINIMO_S = 0.4        # menos do que isto é um estalido, não é fala
 MAXIMO_S = 15.0       # com muito ruído nunca há pausa: corta aqui
 
@@ -56,37 +57,66 @@ class DetetorDeFrase:
 
     def __init__(self):
         self.volumes = collections.deque(maxlen=100)
+        self.nota = ""                    # porque acabou a última frase, para o registo
         self.reiniciar()
 
     def reiniciar(self):
         self.som = []
         self.falado = 0.0
         self.calado = 0.0
+        self.pico = 0.0
 
-    def ha_voz(self, v):
-        self.volumes.append(v)
-        if len(self.volumes) < 5:         # ainda não conhece o ruído
-            return False
+    def limiar(self):
         ruido = sorted(self.volumes)[len(self.volumes) // 10]
-        return v > max(300.0, ruido * 2.5)
+        return max(VOZ_MINIMA, ruido * 2.0)
 
     def juntar(self, pcm):
         """Recebe um pacote. Devolve o áudio completo quando a frase acaba, senão None."""
         duracao = len(pcm) / 2 / TAXA
+        v = volume(pcm)
+        self.volumes.append(v)
         self.som.append(pcm)
-        if self.ha_voz(volume(pcm)):
+        # Com menos de 5 pacotes ainda não conhece o ruído.
+        if len(self.volumes) >= 5 and v > self.limiar():
             self.falado += duracao
             self.calado = 0.0
+            self.pico = max(self.pico, v)
         else:
             self.calado += duracao
         if self.falado == 0.0:
             self.som = self.som[-16:]     # guarda 1 s antes da voz, para não cortar o início
             return None
-        if self.calado < SILENCIO_S and len(self.som) * duracao < MAXIMO_S:
-            return None
+        if self.calado >= SILENCIO_S:
+            return self.terminar("pausa")
+        if len(self.som) * duracao >= MAXIMO_S:
+            return self.terminar("limite de tempo")
+        return None
+
+    def sem_pacotes(self, segundos):
+        """A placa pode deixar de enviar som quando há silêncio: esse tempo também é pausa."""
+        if self.falado and self.calado + segundos >= SILENCIO_S:
+            return self.terminar("silêncio da placa")
+        return None
+
+    def terminar(self, motivo):
         frase, falado = b"".join(self.som), self.falado
+        aceite = falado >= MINIMO_S
+        if falado:
+            self.nota = (f"{motivo}; voz {falado:.1f}s de {len(frase) / 2 / TAXA:.1f}s; "
+                         f"pico {self.pico:.0f}, limiar {self.limiar():.0f}"
+                         + ("" if aceite else "; IGNORADA por ser curta"))
         self.reiniciar()
-        return frase if falado >= MINIMO_S else None
+        return frase if aceite else None
+
+
+def reforcar(pcm):
+    """Sobe o volume de uma voz baixa, no máximo 10 vezes, sem distorcer."""
+    amostras = array.array("h", pcm)
+    maximo = max(map(abs, amostras), default=0)
+    if not 0 < maximo < 16000:
+        return pcm
+    ganho = min(10.0, 16000 / maximo)
+    return array.array("h", (int(a * ganho) for a in amostras)).tobytes()
 
 
 def para_wav(pcm):

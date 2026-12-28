@@ -23,6 +23,7 @@ from armazem import Armazem
 
 PASTA = pathlib.Path(__file__).parent
 ESPERA_APP_S = 3.0       # tempo que a placa espera pela leitura da app
+APP_VIVA_S = 10.0        # sem pedidos da app há mais tempo do que isto, nem se espera por ela
 LER_S = 4.0              # tempo que a resposta fica no ecrã
 SEM_FALA_S = 30.0        # fecha a conversa se ninguém falar
 REPETIR_S = 15.0         # intervalo entre tentativas de transcrever o que ficou guardado
@@ -55,6 +56,7 @@ class Ponte:
         self.http = None
         self.conversas = {}      # id do registo -> Conversa que o criou
         self.leituras = {}       # id do registo -> Future com a leitura da app
+        self.app_vista = None    # hora do último pedido da app
 
     def aplicacao(self):
         app = web.Application(client_max_size=64 * 1024)
@@ -123,6 +125,10 @@ class Ponte:
     def exigir_app(self, pedido):
         if not igual(pedido.headers.get("Authorization", ""), f"Bearer {self.config['TOKEN_APP']}"):
             raise web.HTTPUnauthorized()
+        self.app_vista = time.monotonic()
+
+    def app_viva(self):
+        return self.app_vista is not None and time.monotonic() - self.app_vista < APP_VIVA_S
 
     def registo(self, pedido):
         r = self.armazem.obter(pedido.match_info["id"])
@@ -180,7 +186,7 @@ class Conversa:
         self.ws = ws
         self.sessao = str(uuid.uuid4())
         self.frases = asyncio.Queue()
-        self.ocupada = False       # enquanto responde, ignora o microfone
+        self.ocupada = False       # enquanto responde, não fecha por falta de fala
         self.ultima_fala = time.monotonic()
 
     async def enviar(self, **dados):
@@ -201,32 +207,33 @@ class Conversa:
     async def correr(self):
         tarefa = asyncio.create_task(self.responder())
         detetor, descodificador = fala.DetetorDeFrase(), None
+        ultimo_pacote = time.monotonic()
+        log.info("conversa aberta")
         try:
             while True:
                 try:
-                    msg = await self.ws.receive(timeout=1.0)
+                    msg = await self.ws.receive(timeout=0.5)
                 except TimeoutError:
                     msg = None
-                if not self.ocupada and time.monotonic() - self.ultima_fala > SEM_FALA_S:
+                agora = time.monotonic()
+                if not self.ocupada and agora - self.ultima_fala > SEM_FALA_S:
                     break
                 if msg is None:
-                    continue
-                if msg.type == aiohttp.WSMsgType.BINARY:
+                    self.juntar_frase(detetor, detetor.sem_pacotes(agora - ultimo_pacote))
+                elif msg.type == aiohttp.WSMsgType.BINARY:
                     descodificador = descodificador or fala.Descodificador()
                     try:
                         pcm = descodificador.pcm(msg.data)
                     except Exception as erro:      # um pacote estragado não derruba a conversa
                         log.warning("pacote ignorado: %s", type(erro).__name__)
                         continue
-                    if self.ocupada:
-                        detetor.reiniciar()
-                        continue
-                    frase = detetor.juntar(pcm)
+                    # Continua a ouvir enquanto responde: a placa não faz som, por isso não há eco.
+                    self.juntar_frase(detetor, detetor.sem_pacotes(agora - ultimo_pacote))
+                    ultimo_pacote = agora
+                    if pcm:
+                        self.juntar_frase(detetor, detetor.juntar(pcm))
                     if detetor.falado:
-                        self.ultima_fala = time.monotonic()
-                    if frase:
-                        self.ocupada = True
-                        self.frases.put_nowait(("som", fala.para_wav(frase)))
+                        self.ultima_fala = agora
                 elif msg.type == aiohttp.WSMsgType.TEXT:
                     await self.json(msg.data)
                 else:
@@ -235,12 +242,22 @@ class Conversa:
             tarefa.cancel()
             for id_ in [i for i, c in self.ponte.conversas.items() if c is self]:
                 del self.ponte.conversas[id_]
-            # Fechou a meio da frase: o que já estava na fila não se perde.
+            # Fechou a meio: a frase por acabar e as que estavam na fila não se perdem.
+            self.juntar_frase(detetor, detetor.terminar("conversa fechada"))
             while not self.frases.empty():
                 tipo, valor = self.frases.get_nowait()
                 if tipo == "som":
                     self.ponte.armazem.criar(audio=valor)
             await self.ws.close()
+            log.info("conversa fechada")
+
+    def juntar_frase(self, detetor, frase):
+        if detetor.nota:
+            log.info("frase: %s", detetor.nota)
+            detetor.nota = ""
+        if frase:
+            self.ocupada = True
+            self.frases.put_nowait(("som", fala.para_wav(fala.reforcar(frase))))
 
     async def json(self, cru):
         try:
@@ -265,6 +282,8 @@ class Conversa:
                     await self.mostrar(*valor)
                 else:
                     await self.tratar_frase(tipo, valor)
+            except ConnectionResetError:
+                log.info("a placa desligou-se durante a resposta")
             except Exception:
                 log.exception("erro ao tratar a frase")
             finally:
@@ -296,7 +315,7 @@ class Conversa:
         self.ponte.conversas[id_] = self
         await self.enviar(type="stt", text=texto)
         try:
-            resumo, completo = await asyncio.wait_for(espera, ESPERA_APP_S)
+            resumo, completo = await asyncio.wait_for(espera, ESPERA_APP_S if self.ponte.app_viva() else 0)
         except TimeoutError:
             return await self.mostrar("neutral", "Guardado. Abre a app para confirmar.")
         finally:

@@ -58,4 +58,5 @@ Todos levam `Authorization: Bearer TOKEN_APP`.
 - A ligação é `http`/`ws`, sem cifra: usar só numa rede de confiança. Os códigos impedem
   pedidos de estranhos, mas não escondem o conteúdo de quem escute a rede.
 - A voz é enviada para a Groq. Em disco só fica enquanto não houver transcrição.
+- A frase acaba ao fim de 2 s de pausa. Se a sensação vier mais tarde, chega como outra frase.
 - Com muito ruído variável, a frase só acaba ao fim de 15 s.

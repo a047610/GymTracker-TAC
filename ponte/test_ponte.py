@@ -110,7 +110,7 @@ def test_voz_em_opus_chega_inteira_a_transcricao(tmp_path):
     assert len(recebido) == 1
     (tmp_path / "r.wav").write_bytes(recebido[0])
     with wave.open(str(tmp_path / "r.wav")) as w:
-        assert 2.0 <= w.getnframes() / w.getframerate() <= 3.6
+        assert 2.0 <= w.getnframes() / w.getframerate() <= 4.6
 
 
 # ---------- falhas ----------
@@ -198,7 +198,7 @@ def frases(pcm):
 
 
 def test_pausa_curta_nao_parte_a_frase():
-    assert len(frases(som(1, 6000) + som(0.6, 0) + som(1, 6000) + som(2, 0))) == 1
+    assert len(frases(som(0.5, 0) + som(1, 6000) + som(1.5, 0) + som(1, 6000) + som(3, 0))) == 1
 
 
 def test_estalido_e_ignorado():
@@ -206,7 +206,7 @@ def test_estalido_e_ignorado():
 
 
 def test_voz_acima_de_ruido_de_fundo_constante():
-    assert len(frases(som(6, 0, 700) + som(2, 7000, 700) + som(2, 0, 700))) == 1
+    assert len(frases(som(6, 0, 700) + som(2, 7000, 700) + som(3, 0, 700))) == 1
 
 
 def test_com_ruido_forte_a_frase_acaba_no_limite():
@@ -214,3 +214,49 @@ def test_com_ruido_forte_a_frase_acaba_no_limite():
     confuso = b"".join(som(0.06, a) for a in [600, 5000, 2000, 7000] * 67)
     encontradas = frases(confuso)
     assert len(encontradas) == 1 and len(encontradas[0]) / 32000 <= fala.MAXIMO_S + 0.1
+
+
+def test_voz_baixa_e_apanhada_e_reforcada():
+    encontradas = frases(som(1, 0, 20) + som(2, 300, 20) + som(3, 0, 20))
+    assert len(encontradas) == 1
+    assert max(array.array("h", fala.reforcar(encontradas[0]))) > 2500
+
+
+def test_placa_que_deixa_de_enviar_no_silencio_tambem_acaba_a_frase():
+    d = fala.DetetorDeFrase()
+    assert [f for f in map(d.juntar, partir(som(0.5, 0) + som(1, 6000))) if f] == []
+    assert d.sem_pacotes(0.5) is None
+    assert d.sem_pacotes(2.1)
+
+
+def test_duas_frases_seguidas_nao_se_perdem_durante_a_resposta(tmp_path, monkeypatch):
+    monkeypatch.setattr(p, "LER_S", 1.0)       # a primeira resposta ainda está no ecrã
+    ouvidas = []
+
+    async def falso(*_):
+        ouvidas.append(1)
+        return f"frase {len(ouvidas)}"
+
+    caminho = tmp_path / "f.wav"
+    caminho.write_bytes(fala.para_wav(som(0.5, 0) + som(1, 6000) + som(3, 0) + som(1, 6000)))
+
+    async def cenario():
+        async with Ambiente(tmp_path, falso) as a:
+            await conversar(a.ota, wav=caminho, ritmo=0, esperar=2)
+            assert [r["texto"] for r in await a.pendentes()] == ["frase 1", "frase 2"]
+    asyncio.run(cenario())
+
+
+def test_fechar_a_meio_da_frase_guarda_a_voz(tmp_path):
+    from simular import pacotes_opus
+    caminho = tmp_path / "f.wav"
+    caminho.write_bytes(fala.para_wav(som(0.5, 0) + som(1, 6000)))
+
+    async def cenario():
+        async with Ambiente(tmp_path, lambda *_: asyncio.sleep(0, FRASE)) as a:
+            async with a.http.ws_connect(a.url("/placa"), headers={"Authorization": "Bearer codigo-teste"}) as ws:
+                for pacote in pacotes_opus(caminho)[:25]:
+                    await ws.send_bytes(pacote)
+            await asyncio.sleep(0.4)
+            assert [r["texto"] for r in await a.pendentes()] == [FRASE]
+    asyncio.run(cenario())

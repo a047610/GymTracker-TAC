@@ -25,8 +25,8 @@ def pacotes_opus(caminho):
         for quadro in f.decode(audio=0):
             for parte in conversor.resample(quadro):
                 pacotes += [bytes(p) for p in codec.encode(parte)]
-    # A placa continua a enviar depois da frase: 2 s de silêncio, para a ponte ver a pausa.
-    for _ in range(33):
+    # A placa continua a enviar depois da frase: 3 s de silêncio, para a ponte ver a pausa.
+    for _ in range(50):
         vazio = av.AudioFrame(format="s16", layout="mono", samples=960)
         vazio.sample_rate = 16000
         vazio.planes[0].update(bytes(1920))
