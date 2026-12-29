@@ -4,6 +4,8 @@ import collections
 import io
 import logging
 import math
+import re
+import unicodedata
 import wave
 
 import aiohttp
@@ -18,6 +20,7 @@ MAXIMO_S = 15.0       # com muito ruído nunca há pausa: corta aqui
 
 URL_GROQ = "https://api.groq.com/openai/v1/audio/transcriptions"
 MODELO = "whisper-large-v3"
+RESERVA = "whisper-large-v3-turbo"     # só quando o principal esgota os pedidos
 # Só nomes de exercícios: com som fraco, o Whisper devolve o que aqui estiver como se fosse fala.
 VOCABULARIO = (
     "Leg press, curl martelo, curl hammer, supino com barra, agachamento, peso morto, "
@@ -29,6 +32,10 @@ log = logging.getLogger("ponte")
 
 class SemTranscricao(Exception):
     """O serviço de transcrição falhou: a voz fica guardada e tenta-se mais tarde."""
+
+
+class LimiteAtingido(SemTranscricao):
+    """O plano gratuito não aceita mais pedidos a este modelo por agora."""
 
 
 class Descodificador:
@@ -159,6 +166,33 @@ def medidas(dados):
     }
 
 
+NUMEROS = (
+    "zero|uma?|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|"
+    "dez[ae]sseis|dez[ae]ssete|dezoito|dez[ae]nove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|"
+    "noventa|cem|cento|duzentos|trezentos|quatrocentos|quinhentos"
+)
+NUMERO = rf"(?:{NUMEROS})(?: e (?:{NUMEROS}))*"
+# Um número por extenso só conta com unidade ou ligado a outro: "um treino de cada sete" não é uma série.
+SERIE = re.compile(
+    rf"\b{NUMERO}(?: e mei[oa])? (?:kgs?|quilos?|kilos?|quilogramas?|series?|sets?|repeticoes|repeticao|reps?|vezes)\b"
+    rf"|\b{NUMERO} (?:com|x|por|de|contra) {NUMERO}\b"
+)
+# A mesma pergunta que a app reconhece em WeightQuestion.kt.
+PERGUNTA = re.compile(
+    r"\b(?:(?:que|quanto|qual)(?: e)?(?: o)? peso|quantos (?:kg|quilos?|kilos?)"
+    r"|quanto (?:uso|ponho|meto|levanto|pego)\b)"
+)
+
+
+def serve_para_a_app(texto):
+    """Só vale a pena mostrar à app uma série, que tem sempre algum número, ou uma pergunta de peso."""
+    if any(c.isdigit() for c in texto):
+        return True
+    plano = "".join(c for c in unicodedata.normalize("NFD", texto.lower()) if not unicodedata.combining(c))
+    plano = " ".join(re.findall(r"[a-z]+", plano))
+    return bool(SERIE.search(plano) or PERGUNTA.search(plano))
+
+
 def motivo_para_rejeitar(texto, m, voz_s):
     """Só casos claros. Os limites ainda não foram afinados com gravações (ver comparar.py)."""
     if not any(c.isalnum() for c in texto):
@@ -169,25 +203,32 @@ def motivo_para_rejeitar(texto, m, voz_s):
         return "texto repetido"
     if voz_s < VOZ_CURTA_S and m["confianca"] is not None and m["confianca"] < -1.0:
         return "voz curta e pouca confiança"
+    if not serve_para_a_app(texto):
+        return "sem números nem pergunta"
     return None
 
 
 async def transcrever(sessao, wav, chave, url=URL_GROQ):
     """Devolve o texto, ou "" se não havia fala percetível."""
-    dados = await pedir(sessao, wav, chave, url)
+    modelo = MODELO
+    try:
+        dados = await pedir(sessao, wav, chave, url)
+    except LimiteAtingido:
+        modelo = RESERVA
+        dados = await pedir(sessao, wav, chave, url, modelo=RESERVA)
     texto, m, voz_s = dados.get("text", "").strip(), medidas(dados), segundos_de_voz(wav)
     motivo = motivo_para_rejeitar(texto, m, voz_s)
-    log.info("medidas: voz %.1fs %s%s", voz_s,
+    log.info("medidas (%s): voz %.1fs %s%s", modelo, voz_s,
              " ".join(f"{k}={v:.2f}" for k, v in m.items() if v is not None),
              f"; REJEITADO ({motivo}): {texto}" if motivo else "")
     return "" if motivo else texto
 
 
-async def pedir(sessao, wav, chave, url=URL_GROQ, vocabulario=VOCABULARIO):
+async def pedir(sessao, wav, chave, url=URL_GROQ, vocabulario=VOCABULARIO, modelo=MODELO):
     """Faz o pedido e devolve a resposta completa do serviço."""
     form = aiohttp.FormData()
     form.add_field("file", wav, filename="frase.wav", content_type="audio/wav")
-    form.add_field("model", MODELO)
+    form.add_field("model", modelo)
     form.add_field("language", "pt")
     if vocabulario:
         form.add_field("prompt", vocabulario)
@@ -200,7 +241,9 @@ async def pedir(sessao, wav, chave, url=URL_GROQ, vocabulario=VOCABULARIO):
             headers={"Authorization": f"Bearer {chave}"},
             timeout=aiohttp.ClientTimeout(total=15),
         ) as r:
-            if r.status == 429 or r.status >= 500:
+            if r.status == 429:
+                raise LimiteAtingido("HTTP 429: pedidos esgotados")
+            if r.status >= 500:
                 raise SemTranscricao(f"HTTP {r.status}")
             if r.status != 200:
                 # Chave errada ou pedido inválido: repetir não resolve, mas a voz não se perde.

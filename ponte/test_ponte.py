@@ -6,6 +6,7 @@ import wave
 
 import aiohttp
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 import comparar
@@ -325,6 +326,69 @@ def test_so_os_casos_claros_sao_rejeitados(monkeypatch):
     assert transcrever_com(monkeypatch, resposta("8 com 80", confianca=-1.3), 1.5) == "8 com 80"
 
 
+# Textos que a Groq devolveu nos ensaios de 26/12, sem ninguém ter dito uma série.
+SEM_SERIE = ["E aí", "Obrigado.", "Apenas um.", "Apenas um treino de cada sete.", "É.", "Ai, meu Deus.",
+             "Não pode falar, não pode falar.", "Leg press."]
+# Frases válidas dos ensaios, tal como foram transcritas.
+COM_SERIE = [
+    "Acabei de fazer curl martelo, 3 séries de 12 com 15 quilos,", "Fiz prensa de pernas, 4 de 12, com 100 quilos.",
+    "Elevações laterais, 3 de 15, com 7,5 quilos.", "Oito com oitenta foi difícil.", "8 com 80 foi difícil.",
+    "Leg press das repetições com 80 quilos.", "Curl martelo, 12 quilos.", "Agachamentos 4 séries de 8 com 90 kg.",
+    "Remada sentada, nove séries com trinta e cinco quilos. Foi fácil.", "Flexões, acabei de fazer 20 repetições, foi fácil.",
+    "7 contra 18 foi difícil.", "10 com 27,5 kg.", "mais 6 repetições", "mais seis repetições", "duas séries de dez",
+    "vinte e dois quilos e meio", "Supino 80",
+    "Que peso uso no leg press?", "Qual é o peso para o supino?", "Quantos quilos ponho na remada?", "Quanto levanto no agachamento?",
+]
+
+
+def test_so_passa_uma_serie_ou_uma_pergunta_de_peso(monkeypatch):
+    assert [t for t in SEM_SERIE if fala.serve_para_a_app(t)] == []
+    assert [t for t in COM_SERIE if not fala.serve_para_a_app(t)] == []
+    assert transcrever_com(monkeypatch, resposta("E aí"), 2) == ""
+    assert transcrever_com(monkeypatch, resposta("mais 6 repetições"), 2) == "mais 6 repetições"
+
+
+def test_texto_sem_serie_nao_cria_registo(tmp_path):
+    async def cenario():
+        async with Ambiente(tmp_path) as a:
+            msgs = await conversar(a.ota, "E aí", esperar=1)
+            assert textos(msgs) == ["Não percebi. Repete, por favor."]
+            assert await a.pendentes() == []
+    asyncio.run(cenario())
+
+
+def test_pedidos_esgotados_usam_o_modelo_de_reserva(monkeypatch):
+    """Servidor falso no lugar da Groq: conta os pedidos e responde 429 aos modelos esgotados."""
+    async def cenario(esgotados):
+        usados = []
+
+        async def groq(pedido):
+            campos = await pedido.post()
+            usados.append(campos["model"])
+            if campos["model"] in esgotados:
+                return web.Response(status=429)
+            return web.json_response(resposta("8 com 80"))
+        app = web.Application()
+        app.router.add_post("/", groq)
+        servidor = web.AppRunner(app)
+        await servidor.setup()
+        sitio = web.TCPSite(servidor, "127.0.0.1", 0)
+        await sitio.start()
+        porta = sitio._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession() as http:
+                wav = fala.para_wav(som(0.5, 0) + som(1, 6000))
+                return usados, await fala.transcrever(http, wav, "x", f"http://127.0.0.1:{porta}/")
+        except fala.SemTranscricao:
+            return usados, None
+        finally:
+            await servidor.cleanup()
+    assert asyncio.run(cenario([])) == ([fala.MODELO], "8 com 80")
+    assert asyncio.run(cenario([fala.MODELO])) == ([fala.MODELO, fala.RESERVA], "8 com 80")
+    # os dois esgotados: uma tentativa a cada um e a voz fica guardada para mais tarde
+    assert asyncio.run(cenario([fala.MODELO, fala.RESERVA])) == ([fala.MODELO, fala.RESERVA], None)
+
+
 def test_segundos_de_voz_ignora_o_silencio():
     assert 0.9 <= fala.segundos_de_voz(fala.para_wav(som(1, 0, 50) + som(1, 6000, 50) + som(2, 0, 50))) <= 1.2
 
@@ -352,3 +416,18 @@ def test_comparar_conta_campos_e_frases_inventadas():
     # 22,5 não pode contar como 22 nem como 5
     assert comparar.avaliar({**nada, "peso": "22,5"}, "com 22,5 quilos") == (1, 1, False)
     assert comparar.avaliar({**nada, "peso": "22"}, "com 22,5 quilos") == (0, 1, False)
+    # "duas séries" vale 2 e o plural é o mesmo exercício
+    assert comparar.avaliar({**nada, "exercicio": "agachamento", "series": "2"}, "Agachamentos, duas séries") == (2, 2, False)
+
+
+def test_comparar_espera_quando_ha_pedidos_a_mais(monkeypatch):
+    respostas = [fala.SemTranscricao("HTTP 429"), {"text": "ok"}]
+
+    async def falso(*_, **__):
+        r = respostas.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(fala, "pedir", falso)
+    monkeypatch.setattr(comparar, "ESPERA_LIMITE_S", 0)
+    assert asyncio.run(comparar.pedir_com_espera(None, b"", "x", "")) == {"text": "ok"}

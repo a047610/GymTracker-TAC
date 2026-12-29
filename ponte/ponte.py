@@ -333,6 +333,9 @@ class Conversa:
             armazem.transcrito(id_, texto)
         else:
             texto = valor
+            if not fala.serve_para_a_app(texto):
+                log.info("REJEITADO (sem números nem pergunta): %s", texto)
+                return await self.mostrar("crying", "Não percebi. Repete, por favor.")
             id_ = armazem.criar(texto=texto)
             espera = self.ponte.leituras[id_] = asyncio.get_running_loop().create_future()
         self.ponte.conversas[id_] = self

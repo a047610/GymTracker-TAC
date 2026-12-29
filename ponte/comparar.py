@@ -28,17 +28,18 @@ VOCABULARIOS = {
 }
 CAMPOS = ["exercicio", "series", "repeticoes", "peso", "sensacao"]
 NUMEROS = ["series", "repeticoes", "peso"]
-ENTRE_PEDIDOS_S = 3.1      # o plano gratuito da Groq aceita cerca de 20 pedidos por minuto
+ESPERA_LIMITE_S = 20       # quando a Groq responde 429
+ENTRE_PEDIDOS_S = 3.1      # a Groq limita os pedidos por minuto e a 100 por dia (plano gratuito)
 
 UNIDADES = {p: i for i, p in enumerate(
     "zero um dois tres quatro cinco seis sete oito nove dez onze doze treze catorze quinze "
-    "dezasseis dezassete dezoito dezanove".split())}
+    "dezasseis dezassete dezoito dezanove".split())} | {"uma": 1, "duas": 2}
 DEZENAS = {p: 10 * i for i, p in enumerate(
     "vinte trinta quarenta cinquenta sessenta setenta oitenta noventa cem".split(), start=2)}
 
 
 def palavras(texto):
-    """Minúsculas, sem acentos e com os números por extenso (até 100) em algarismos."""
+    """Minúsculas, sem acentos nem plurais e com os números por extenso (até 100) em algarismos."""
     plano = "".join(c for c in unicodedata.normalize("NFD", texto.lower()) if not unicodedata.combining(c))
     saida = []
     for t in re.findall(r"\d+(?:[.,]\d+)?|[a-z]+", plano):
@@ -48,7 +49,7 @@ def palavras(texto):
             else:
                 saida.append(str(UNIDADES[t]))
         else:
-            saida.append(str(DEZENAS[t]) if t in DEZENAS else t.replace(",", "."))
+            saida.append(str(DEZENAS[t]) if t in DEZENAS else re.sub(r"(?<=[a-z]{3})s$", "", t).replace(",", "."))
     return saida
 
 
@@ -75,6 +76,17 @@ def ler_esperado(pasta, gravacoes):
         return {linha["ficheiro"]: linha for linha in csv.DictReader(f, delimiter=";")}
 
 
+async def pedir_com_espera(http, wav, chave, vocabulario, tentativas=6):
+    """O limite de pedidos não pode deitar fora uma comparação a meio."""
+    for falta in reversed(range(tentativas)):
+        try:
+            return await fala.pedir(http, wav, chave, vocabulario=vocabulario)
+        except fala.SemTranscricao as erro:
+            if "429" not in str(erro) or not falta:
+                raise
+            await asyncio.sleep(ESPERA_LIMITE_S)
+
+
 async def comparar(pasta, gravacoes, esperado, chave):
     linhas = []
     async with aiohttp.ClientSession(trust_env=True) as http:
@@ -82,7 +94,7 @@ async def comparar(pasta, gravacoes, esperado, chave):
             wav = g.read_bytes()
             for nome, vocabulario in VOCABULARIOS.items():
                 inicio = time.monotonic()
-                dados = await fala.pedir(http, wav, chave, vocabulario=vocabulario)
+                dados = await pedir_com_espera(http, wav, chave, vocabulario)
                 demora = time.monotonic() - inicio
                 texto, m = dados.get("text", "").strip(), fala.medidas(dados)
                 certos, ditos, inventado = avaliar(esperado[g.name], texto)

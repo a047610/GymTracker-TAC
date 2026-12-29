@@ -71,6 +71,10 @@ Todos levam `Authorization: Bearer TOKEN_APP`.
 
 - A ligação é `http`/`ws`, sem cifra: usar só numa rede de confiança. Os códigos impedem
   pedidos de estranhos, mas não escondem o conteúdo de quem escute a rede.
+- O plano gratuito da Groq aceita 10 pedidos por minuto e 100 por dia, contados por modelo. Quando o
+  `whisper-large-v3` se esgota, a ponte tenta o `whisper-large-v3-turbo`, que não foi avaliado nos ensaios.
+  Se esse também recusar, a voz fica guardada e é transcrita mais tarde.
+- Texto sem nenhum número, e que não seja uma pergunta de peso, não cria registo: a placa pede para repetir.
 - A voz é enviada para a Groq. Em disco só fica enquanto não houver transcrição, a não ser
   que se use `--guardar-som`.
 - A frase acaba ao fim de 2 s de pausa. Se a sensação vier mais tarde, chega como outra frase.
