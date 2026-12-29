@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.gymtrackermobile.data.local.AppDatabase
-import com.example.gymtrackermobile.data.remote.FirestoreRemoteDataSource
+import com.example.gymtrackermobile.data.remote.defaultRemoteDataSource
 import com.example.gymtrackermobile.data.repository.AuthRepository
 import com.example.gymtrackermobile.model.ExerciseEntity
 import com.example.gymtrackermobile.model.UserFavoriteEntity
@@ -38,7 +38,7 @@ class ExerciseCatalogViewModel(application: Application) : AndroidViewModel(appl
     private val repository = ExerciseRepository(exerciseDao = database.exerciseDao())
     private val favoriteDao = database.userFavoriteDao()
     private val authRepository = AuthRepository()
-    private val remoteDataSource = FirestoreRemoteDataSource()
+    private val remoteDataSource = defaultRemoteDataSource()
 
     private val _uiState = MutableStateFlow(CatalogUiState())
     val uiState: StateFlow<CatalogUiState> = _uiState.asStateFlow()

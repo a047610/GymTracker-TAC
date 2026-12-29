@@ -2,7 +2,8 @@ package com.example.gymtrackermobile.data.repository
 
 import com.example.gymtrackermobile.data.local.RoomVoiceStore
 import com.example.gymtrackermobile.data.local.WorkoutDao
-import com.example.gymtrackermobile.data.remote.FirestoreRemoteDataSource
+import com.example.gymtrackermobile.data.remote.RemoteDataSource
+import com.example.gymtrackermobile.data.remote.defaultRemoteDataSource
 import com.example.gymtrackermobile.model.WorkoutEntity
 import com.example.gymtrackermobile.model.WorkoutLimits
 import com.example.gymtrackermobile.model.WorkoutSetEntity
@@ -24,7 +25,7 @@ private val appSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.imm
 
 class WorkoutRepository(
     private val dao: WorkoutDao,
-    private val remoteDataSource: FirestoreRemoteDataSource = FirestoreRemoteDataSource(),
+    private val remoteDataSource: RemoteDataSource = defaultRemoteDataSource(),
     private val syncScope: CoroutineScope = appSyncScope
 ) {
 

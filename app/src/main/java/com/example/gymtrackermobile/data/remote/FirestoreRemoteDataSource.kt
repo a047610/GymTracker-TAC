@@ -47,7 +47,7 @@ internal fun remoteMapToSet(
 
 class FirestoreRemoteDataSource(
     private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance()
-) {
+) : RemoteDataSource {
 
     init {
         runCatching {
@@ -58,7 +58,7 @@ class FirestoreRemoteDataSource(
         }
     }
 
-    suspend fun syncWorkout(userId: String, workoutWithSets: WorkoutWithSets): Result<Unit> = runCatching {
+    override suspend fun syncWorkout(userId: String, workoutWithSets: WorkoutWithSets): Result<Unit> = runCatching {
         if (userId.isBlank()) return Result.success(Unit)
         val workout = workoutWithSets.workout
         val docRef = firestore.collection("users")
@@ -83,7 +83,7 @@ class FirestoreRemoteDataSource(
         docRef.set(data, SetOptions.merge()).await()
     }
 
-    suspend fun markWorkoutDeleted(userId: String, workoutId: String, deletedAt: Long): Result<Unit> = runCatching {
+    override suspend fun markWorkoutDeleted(userId: String, workoutId: String, deletedAt: Long): Result<Unit> = runCatching {
         if (userId.isBlank()) return Result.success(Unit)
         firestore.collection("users")
             .document(userId)
@@ -97,7 +97,7 @@ class FirestoreRemoteDataSource(
             ).await()
     }
 
-    suspend fun syncFavorite(userId: String, exerciseId: String, isFavorite: Boolean): Result<Unit> = runCatching {
+    override suspend fun syncFavorite(userId: String, exerciseId: String, isFavorite: Boolean): Result<Unit> = runCatching {
         if (userId.isBlank()) return Result.success(Unit)
         val docRef = firestore.collection("users")
             .document(userId)
@@ -111,7 +111,7 @@ class FirestoreRemoteDataSource(
         }
     }
 
-    fun observeRemoteWorkouts(userId: String): Flow<List<WorkoutWithSets>> = callbackFlow {
+    override fun observeRemoteWorkouts(userId: String): Flow<List<WorkoutWithSets>> = callbackFlow {
         if (userId.isBlank()) {
             trySend(emptyList())
             close()
@@ -161,7 +161,7 @@ class FirestoreRemoteDataSource(
         awaitClose { listener.remove() }
     }
 
-    fun observeRemoteFavorites(userId: String): Flow<List<String>> = callbackFlow {
+    override fun observeRemoteFavorites(userId: String): Flow<List<String>> = callbackFlow {
         if (userId.isBlank()) {
             trySend(emptyList())
             close()

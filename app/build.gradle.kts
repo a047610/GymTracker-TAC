@@ -2,8 +2,12 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     id("com.google.devtools.ksp")
-    alias(libs.plugins.google.services)
 }
+
+// Sem google-services.json (ou com -Pdemo) compila a versão de demonstração: sem Firebase, com dados
+// de exemplo e com outro nome de pacote, para nunca mexer na app verdadeira.
+val demo = providers.gradleProperty("demo").isPresent || !file("google-services.json").exists()
+if (!demo) apply(plugin = "com.google.gms.google-services")
 
 android {
     namespace = "com.example.gymtrackermobile"
@@ -17,6 +21,13 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+
+        buildConfigField("boolean", "DEMO", demo.toString())
+        manifestPlaceholders["appLabel"] = if (demo) "GymTracker Demo" else "@string/app_name"
+        if (demo) {
+            applicationIdSuffix = ".demo"
+            resValue("string", "default_web_client_id", "")
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -34,6 +45,8 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
+        resValues = true
     }
     // Os testes de migração leem os schemas do Room
     sourceSets {
