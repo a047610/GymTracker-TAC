@@ -28,6 +28,11 @@ APP_VIVA_S = 10.0        # sem pedidos da app há mais tempo do que isto, nem se
 LER_S = 4.0              # tempo que a resposta fica no ecrã
 SEM_FALA_S = 30.0        # fecha a conversa se ninguém falar
 REPETIR_S = 15.0         # intervalo entre tentativas de transcrever o que ficou guardado
+MAX_RECUSAS = 20         # pedidos com código errado aceites por minuto; os certos passam sempre
+MAX_TRANSCRICOES = 150   # por dia, para ninguém gastar os pedidos da Groq
+ACORDAR_S = 600.0        # o alojamento grátis adormece ao fim de 15 min sem pedidos, e perde os dados
+ACORDAR_MAX_H = 12       # depois disto, um registo esquecido já não o mantém acordado
+CHAVES = ("CODIGO_PLACA", "TOKEN_APP", "GROQ_API_KEY")
 log = logging.getLogger("ponte")
 
 # A placa tem uma só linha, no fundo de um ecrã redondo: um texto comprido fica com as pontas cortadas.
@@ -44,8 +49,18 @@ def para_a_placa(texto):
     return [f"{VERBO_CURTO[verbo]}: {peso}" if verbo else sem_peso.capitalize(), exercicio]
 
 
-def ler_config(caminho):
-    """Lê o .env. Na primeira vez cria-o com códigos aleatórios, que nunca vão para o Git."""
+def ler_config(caminho, ambiente=os.environ):
+    """As variáveis de ambiente mandam; no PC, os códigos vêm do .env, criado na primeira vez."""
+    definidas = {c: ambiente[c].strip() for c in CHAVES if ambiente.get(c, "").strip()}
+    if "PORT" in ambiente:
+        # Num servidor o disco é temporário: códigos criados aqui mudavam a cada arranque.
+        falta = [c for c in CHAVES if c not in definidas]
+        if falta:
+            raise SystemExit("Faltam variáveis de ambiente: " + ", ".join(falta))
+        curtos = [c for c in CHAVES[:2] if len(definidas[c]) < 16]
+        if curtos:
+            raise SystemExit("Códigos com menos de 16 caracteres: " + ", ".join(curtos))
+        return definidas
     if not caminho.exists():
         caminho.write_text(
             f"CODIGO_PLACA={secrets.token_hex(8)}\n"
@@ -54,11 +69,11 @@ def ler_config(caminho):
             encoding="utf-8",
         )
     linhas = caminho.read_text(encoding="utf-8-sig").splitlines()
-    return dict(l.strip().split("=", 1) for l in linhas if "=" in l and not l.startswith("#"))
+    return dict(l.strip().split("=", 1) for l in linhas if "=" in l and not l.startswith("#")) | definidas
 
 
 def igual(a, b):
-    return bool(b) and hmac.compare_digest(a.encode(), b.encode())
+    return bool(b) and hmac.compare_digest(a.encode(errors="surrogateescape"), b.encode())
 
 
 class Ponte:
@@ -72,12 +87,16 @@ class Ponte:
         self.conversas = {}      # id do registo -> Conversa que o criou
         self.leituras = {}       # id do registo -> Future com a leitura da app
         self.app_vista = None    # hora do último pedido da app
+        self.recusas = []        # horas dos últimos pedidos com código errado
+        self.placa_atual = None  # ligação da placa: só há uma de cada vez
+        self.transcricoes = ("", 0)  # dia e quantas já foram feitas
 
     def aplicacao(self):
         app = web.Application(client_max_size=64 * 1024)
         app.router.add_route("*", "/ota/{codigo}", self.ota)
         app.router.add_route("*", "/ota/{codigo}/", self.ota)
         app.router.add_get("/placa", self.placa)
+        app.router.add_get("/saude", self.saude)
         app.router.add_get("/registos", self.listar)
         app.router.add_post("/registos/{id}/leitura", self.leitura)
         app.router.add_post("/registos/{id}/estado", self.estado)
@@ -86,13 +105,34 @@ class Ponte:
 
     async def recursos(self, _app):
         self.http = aiohttp.ClientSession(trust_env=True)
-        tarefa = asyncio.create_task(self.repetir_guardados())
+        tarefas = [asyncio.create_task(self.repetir_guardados())]
+        if endereco := os.environ.get("RENDER_EXTERNAL_URL"):
+            tarefas.append(asyncio.create_task(self.manter_acordada(endereco)))
         yield
-        tarefa.cancel()
+        for tarefa in tarefas:
+            tarefa.cancel()
         await self.http.close()
 
+    async def saude(self, _pedido):
+        """Sem códigos e sem dados: serve para acordar o servidor e ver se está de pé."""
+        return web.json_response({"ok": True})
+
+    def recusar(self, erro):
+        agora = time.monotonic()
+        self.recusas = [t for t in self.recusas if agora - t < 60]
+        if len(self.recusas) >= MAX_RECUSAS:
+            return web.HTTPTooManyRequests()
+        self.recusas.append(agora)
+        return erro
+
     async def transcrever(self, wav):
-        return await self._transcrever(self.http, wav, self.config.get("GROQ_API_KEY", ""))
+        hoje = time.strftime("%Y-%m-%d")
+        feitas = self.transcricoes[1] if self.transcricoes[0] == hoje else 0
+        if feitas >= MAX_TRANSCRICOES:
+            raise fala.SemTranscricao("limite diário da ponte")
+        texto = await self._transcrever(self.http, wav, self.config.get("GROQ_API_KEY", ""))
+        self.transcricoes = (hoje, feitas + 1)
+        return texto
 
     def gravar(self, id_, wav):
         if self.gravacoes:
@@ -114,15 +154,30 @@ class Ponte:
                     self.armazem.fechar(r["id"], "rejeitado")
                 log.info("recuperado %s: %s", r["id"][:8], texto or "(sem fala)")
 
+    async def manter_acordada(self, endereco):
+        """Enquanto houver registos à espera, chama-se a si própria pelo endereço público."""
+        while True:
+            await asyncio.sleep(ACORDAR_S)
+            desde = (time.time() - ACORDAR_MAX_H * 3600) * 1000
+            espera = self.armazem.listar("pendente") + self.armazem.listar("por_transcrever")
+            if any(r["criado_em"] > desde for r in espera):
+                try:
+                    async with self.http.get(endereco.rstrip("/") + "/saude", timeout=aiohttp.ClientTimeout(total=30)):
+                        pass
+                except (aiohttp.ClientError, TimeoutError) as erro:
+                    log.warning("não consegui manter-me acordada: %s", type(erro).__name__)
+
     # ---------- placa ----------
 
     async def ota(self, pedido):
         """A placa pergunta aqui, ao arrancar, a que servidor se deve ligar."""
         if not igual(pedido.match_info["codigo"], self.config["CODIGO_PLACA"]):
-            raise web.HTTPNotFound()
+            raise self.recusar(web.HTTPNotFound())
+        # Num servidor, quem trata do TLS é o balanceador, que diz aqui se o pedido veio por https.
+        seguro = pedido.headers.get("X-Forwarded-Proto", "").split(",")[0].strip() == "https"
         return web.json_response({
             "websocket": {
-                "url": f"ws://{pedido.host}/placa",
+                "url": f"{'wss' if seguro else 'ws'}://{pedido.host}/placa",
                 "token": self.config["CODIGO_PLACA"],
                 "version": 1,
             },
@@ -134,17 +189,26 @@ class Ponte:
 
     async def placa(self, pedido):
         if not igual(pedido.headers.get("Authorization", ""), f"Bearer {self.config['CODIGO_PLACA']}"):
-            raise web.HTTPUnauthorized()
+            raise self.recusar(web.HTTPUnauthorized())
         ws = web.WebSocketResponse(max_msg_size=64 * 1024)
         await ws.prepare(pedido)
-        await Conversa(self, ws).correr()
+        # A ligação nova ganha: se o Wi-Fi caiu, a antiga pode ter ficado aberta sem ninguém.
+        anterior, self.placa_atual = self.placa_atual, ws
+        fecho = asyncio.create_task(anterior.close()) if anterior else None
+        try:
+            await Conversa(self, ws).correr()
+        finally:
+            if self.placa_atual is ws:
+                self.placa_atual = None
+            if fecho:
+                await fecho
         return ws
 
     # ---------- app ----------
 
     def exigir_app(self, pedido):
         if not igual(pedido.headers.get("Authorization", ""), f"Bearer {self.config['TOKEN_APP']}"):
-            raise web.HTTPUnauthorized()
+            raise self.recusar(web.HTTPUnauthorized())
         self.app_vista = time.monotonic()
 
     def app_viva(self):
@@ -352,7 +416,7 @@ class Conversa:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--porta", type=int, default=8000)
+    p.add_argument("--porta", type=int, default=int(os.environ.get("PORT", 8000)))
     p.add_argument("--demo", action="store_true", help="aceita texto do simulador, sem Groq")
     p.add_argument("--guardar-som", metavar="PASTA", type=pathlib.Path,
                    help="guarda um WAV de cada frase nesta pasta, fora do repositório")
@@ -371,8 +435,10 @@ def main():
         log.warning("Falta a GROQ_API_KEY no ficheiro .env: a voz fica guardada, mas não é transcrita.")
     (PASTA / "dados").mkdir(exist_ok=True)
     armazem = Armazem(PASTA / "dados" / ("demo.db" if args.demo else "ponte.db"))
-    log.info("Ponte na porta %s. Os códigos estão em %s", args.porta, PASTA / ".env")
-    web.run_app(Ponte(config, armazem, args.demo, gravacoes=args.guardar_som).aplicacao(), port=args.porta, print=None)
+    log.info("Ponte na porta %s. Os códigos estão %s", args.porta,
+             "nas variáveis de ambiente" if "PORT" in os.environ else f"em {PASTA / '.env'}")
+    web.run_app(Ponte(config, armazem, args.demo, gravacoes=args.guardar_som).aplicacao(), port=args.porta, print=None,
+                access_log=None)     # o endereço OTA leva o código da placa: nunca pode ir para os registos
 
 
 if __name__ == "__main__":

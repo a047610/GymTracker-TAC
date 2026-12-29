@@ -225,6 +225,156 @@ def test_sem_codigos_certos_nao_entra(tmp_path):
     asyncio.run(cenario())
 
 
+# ---------- ponte online ----------
+
+LONGOS = {"CODIGO_PLACA": "c" * 16, "TOKEN_APP": "t" * 32, "GROQ_API_KEY": "g"}
+
+
+def test_variaveis_de_ambiente_mandam_sobre_o_env(tmp_path):
+    env = tmp_path / ".env"
+    local = p.ler_config(env, {})
+    assert len(local["CODIGO_PLACA"]) == 16 and len(local["TOKEN_APP"]) == 32
+    assert p.ler_config(env, {"GROQ_API_KEY": "nova", "TOKEN_APP": " "}) == {**local, "GROQ_API_KEY": "nova"}
+
+
+def test_no_servidor_faltar_uma_chave_para_com_erro_e_nao_cria_codigos(tmp_path):
+    env = tmp_path / ".env"
+    assert p.ler_config(env, {"PORT": "10000", **LONGOS}) == LONGOS
+    for chave in LONGOS:
+        with pytest.raises(SystemExit, match=chave):
+            p.ler_config(env, {"PORT": "10000", **LONGOS, chave: ""})
+    with pytest.raises(SystemExit, match="TOKEN_APP") as erro:
+        p.ler_config(env, {"PORT": "10000", **LONGOS, "TOKEN_APP": "curto"})
+    assert "curto" not in str(erro.value)
+    assert not env.exists()
+
+
+def test_arranque_usa_a_porta_do_servidor_e_nao_regista_enderecos(tmp_path, monkeypatch):
+    visto = {}
+    monkeypatch.setattr(p, "PASTA", tmp_path)
+    monkeypatch.setattr(p.web, "run_app", lambda _app, **opcoes: visto.update(opcoes))
+    monkeypatch.setattr("sys.argv", ["ponte.py"])
+    for chave, valor in {"PORT": "10000", **LONGOS}.items():
+        monkeypatch.setenv(chave, valor)
+    p.main()
+    assert visto["port"] == 10000 and visto["access_log"] is None
+
+
+def test_atras_de_https_a_placa_recebe_wss_e_a_saude_nao_mostra_dados(tmp_path):
+    async def cenario():
+        async with Ambiente(tmp_path) as a, aiohttp.ClientSession() as estranho:
+            for proto, esperado in [("https", "wss://"), ("https,http", "wss://"), ("http", "ws://"), (None, "ws://")]:
+                async with estranho.post(a.ota, headers={"X-Forwarded-Proto": proto} if proto else {}) as r:
+                    assert (await r.json())["websocket"]["url"].startswith(esperado)
+            async with estranho.get(a.url("/saude")) as r:
+                assert r.status == 200 and await r.json() == {"ok": True}
+    asyncio.run(cenario())
+
+
+def test_codigos_errados_tem_limite_mas_os_certos_passam_sempre(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(p, "MAX_RECUSAS", 3)
+
+    async def cenario():
+        async with Ambiente(tmp_path) as a, aiohttp.ClientSession() as estranho:
+            vistos = []
+            for caminho in ["/ota/errado", "/placa", "/registos", "/registos", "/ota/errado"]:
+                async with estranho.get(a.url(caminho)) as r:
+                    vistos.append(r.status)
+            assert vistos == [404, 401, 401, 429, 429]
+            assert await a.pendentes() == []
+            await conversar(a.ota, FRASE, esperar=0.5)
+            assert len(await a.pendentes()) == 1
+    asyncio.run(cenario())
+    assert "codigo-teste" not in "".join(r.getMessage() for r in caplog.records if r.name == "ponte")
+
+
+def test_codigo_com_letras_estranhas_e_so_um_codigo_errado():
+    assert not p.igual("Bearer \udcff\u00e7", "Bearer token-teste")
+
+
+def test_so_ha_uma_placa_e_a_ligacao_nova_ganha(tmp_path):
+    async def cenario():
+        placa = {"Authorization": "Bearer codigo-teste"}
+        async with Ambiente(tmp_path) as a:
+            async with a.http.ws_connect(a.url("/placa"), headers=placa) as antiga:
+                async with a.http.ws_connect(a.url("/placa"), headers=placa) as nova:
+                    assert (await antiga.receive(timeout=2)).type == aiohttp.WSMsgType.CLOSE
+                    await nova.send_json({"type": "hello"})
+                    assert (await nova.receive_json(timeout=2))["type"] == "hello"
+    asyncio.run(cenario())
+
+
+def test_teto_diario_guarda_a_voz_e_so_conta_o_que_foi_transcrito(tmp_path, monkeypatch):
+    monkeypatch.setattr(p, "MAX_TRANSCRICOES", 1)
+    respostas = [fala.SemTranscricao("teste"), FRASE, FRASE, FRASE]
+
+    async def falso(*_):
+        r = respostas.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    async def cenario():
+        ponte = p.Ponte(CONFIG, None, transcrever=falso)
+        with pytest.raises(fala.SemTranscricao, match="teste"):
+            await ponte.transcrever(b"")
+        assert await ponte.transcrever(b"") == FRASE
+        with pytest.raises(fala.SemTranscricao, match="limite"):
+            await ponte.transcrever(b"")
+        ponte.transcricoes = ("2000-01-01", 1)      # no dia seguinte recomeça
+        assert await ponte.transcrever(b"") == FRASE
+    asyncio.run(cenario())
+
+
+def test_so_se_mantem_acordada_com_registos_recentes_a_espera(tmp_path, monkeypatch):
+    monkeypatch.setattr(p, "ACORDAR_S", 0.02)
+    visitas = []
+
+    async def saude(pedido):
+        visitas.append(pedido.path)
+        return web.Response(status=503 if len(visitas) == 1 else 200)      # uma falha não pára o ciclo
+
+    async def houve_visitas():
+        await asyncio.sleep(0.05)       # deixa acabar um pedido que já ia a caminho
+        visitas.clear()
+        await asyncio.sleep(0.3)
+        return bool(visitas)
+
+    async def cenario():
+        publico = web.Application()
+        publico.router.add_get("/saude", saude)
+        async with TestServer(publico) as fora:
+            monkeypatch.setenv("RENDER_EXTERNAL_URL", str(fora.make_url("/")))
+            async with Ambiente(tmp_path, lambda *_: asyncio.sleep(9)) as a:
+                assert not await houve_visitas()
+                pendente = a.bd.criar(texto=FRASE)
+                assert await houve_visitas() and set(visitas) == {"/saude"}
+                a.bd.bd.execute("UPDATE registos SET criado_em = criado_em - ?", (13 * 3600 * 1000,))
+                assert not await houve_visitas()        # esquecido há mais de 12 horas
+                a.bd.criar(audio=b"som")
+                assert await houve_visitas()            # voz por transcrever também conta
+                a.bd.bd.execute("UPDATE registos SET estado = 'confirmado'")
+                assert pendente and not await houve_visitas()
+    asyncio.run(cenario())
+
+
+def test_servidor_que_perdeu_os_dados_arranca_vazio_e_nao_repete_registos(tmp_path):
+    async def cenario():
+        async with Ambiente(tmp_path) as a:
+            await conversar(a.ota, FRASE, esperar=0.5)
+            antigo = (await a.pendentes())[0]["id"]
+        vazio = tmp_path / "disco-novo"
+        vazio.mkdir()
+        async with Ambiente(vazio) as a:
+            assert await a.pendentes() == []
+            # A app trata este 404 como "ponte sem resposta": a série já está gravada no telemóvel.
+            assert await a.enviar(f"/registos/{antigo}/estado", estado="confirmado") == 404
+            assert await a.enviar(f"/registos/{antigo}/leitura", resumo="x", completo=True) == 404
+            await conversar(a.ota, FRASE, esperar=0.5)
+            assert (await a.pendentes())[0]["id"] != antigo
+    asyncio.run(cenario())
+
+
 # ---------- fim da frase ----------
 
 def frases(pcm):
