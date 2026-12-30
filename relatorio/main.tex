@@ -1,0 +1,138 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[portuguese]{babel}
+\input{preambulo}
+\hypersetup{pdftitle={TAC M2 - Tamagotchi PT}, pdflang={pt-PT}}
+
+\begin{document}
+\cabecalho{TAC -- M2 -- Nota técnica}{Tamagotchi PT: registar o treino por voz}
+  {Romeu Pinto -- A047610 -- 2026/2027}
+
+\section{Problema e público-alvo}
+Para saber que carga usar em cada exercício é preciso o registo do treino anterior.
+Hoje esse registo é escrito à mão no telemóvel, série a série, ou nem é feito. A ideia veio de um
+amigo meu, que envia mensagens de voz a um assistente depois de cada exercício. O público-alvo é o praticante amador que fala
+português e quer registar sem escrever.
+
+\section{Proposta de valor}
+Um pequeno aparelho com olhos animados ouve a série (``leg press, 10 com
+80~quilos''), e a app GymTracker mostra o que percebeu. \textbf{Nada é gravado sem
+confirmação}, e o próximo peso é sugerido por uma regra fixa e explicada. A medida
+observável é o número de frases em que exercício, séries, repetições, peso e
+sensação ficam todos certos \emph{sem correção}. Critério, definido antes: 8 em 10.
+
+\section{Soluções existentes}
+Registar por voz não é novidade; a diferença está no aparelho, no
+português medido e na confirmação.
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \textbf{Repvoice}~\cite{repvoice}: voz no telemóvel e plano da sessão seguinte por
+  regras fixas. Grava e permite anular; pergunta quando tem dúvidas (18 ou 80).
+\item \textbf{Hevy}~\cite{hevy}: registo manual, com os valores da sessão anterior ao lado.
+  Exige escrever.
+\item \textbf{XiaoZhi}~\cite{xiaozhi}: assistente de voz para ESP32, com servidor próprio. É a
+  base do meu aparelho, mas não conhece treinos.
+\end{itemize}
+
+\section{Arquitetura e decisão técnica}
+\begin{figure}[htbp]
+  \centering
+  \input{figuras/arquitetura}
+  \caption{Percurso de uma frase, da voz ao treino gravado.}
+\end{figure}
+A ponte só transcreve e guarda; a app decide. O identificador criado pela ponte
+acompanha o registo até ao fim, e os identificadores das séries derivam dele
+(\texttt{VoiceInbox.kt}), pelo que repetir um pedido não duplica séries. A chave
+da Groq fica no servidor e nunca no firmware. O recomendador de cargas segue regras fixas
+(\texttt{WeightAdvisor.kt}): sobe um passo se foi fácil, mantém se foi bom ou difícil, desce
+à segunda sessão difícil e não sugere nada em caso de dor.
+
+\textbf{Decisão central: onde transcrever o português.} Comparei o servidor
+oficial do XiaoZhi com uma ponte própria, com a mesma placa, pessoa e 10 frases.
+
+\begin{tabularx}{\linewidth}{@{}lYY@{}}
+\toprule
+Critério & Servidor oficial & Ponte própria (escolhida) \\
+\midrule
+Frases totalmente certas & 0 em 10: transcreveu em chinês & 8 em 10 (44 de 46 campos) \\
+Controlo dos dados & Voz e texto passam por um serviço que não controlo & A voz passa pela ponte e pela Groq e é apagada da ponte depois de transcrita; texto e estado ficam em SQLite, na ponte \\
+Custo & Nenhum código & Código próprio e um servidor \\
+\bottomrule
+\end{tabularx}
+
+Testei o servidor oficial \emph{na configuração que me foi disponibilizada}, só com
+chinês: não prova que o XiaoZhi seja incapaz de português.
+
+\textbf{Onde correr a ponte.} Até 28/12 usei um PC na rede de casa. A 29/12 passei o
+programa para um servidor gratuito~\cite{render}, com HTTPS e chaves em variáveis de
+ambiente. Já não preciso de um PC ligado, mas o servidor
+adormece após 15 minutos sem pedidos e o disco é temporário.
+
+\section{Testes e evidências}
+\begin{tabularx}{\linewidth}{@{}l>{\hsize=.95\hsize}Y>{\hsize=1.25\hsize}Y>{\hsize=.8\hsize}Y@{}}
+\toprule
+Caso & Esperado & Observado & Evidência \\
+\midrule
+Normal & Três séries ditas ficam no treino certo & 3 gravadas, sem duplicados; só 1 certa sem correção na app & \texttt{docs/TESTES.md} \\
+Falha & Som fraco não gera um registo inventado & A transcrição devolveu ``3 séries de 12 repetições com 22,5 quilos'', que ninguém disse & \texttt{ponte/fala.py}, \texttt{docs/TESTES.md} \\
+Online & Com a ponte do PC desligada, a série chega à app por HTTPS & Em casa, todos os campos certos. Num \emph{hotspot}, série gravada depois de corrigir o nome do exercício na app & \texttt{docs/TESTES.md} \\
+Recuperação & Rede cai depois de confirmar: nada se perde nem duplica & Ponte desligada a meio: a série fica uma vez e a app repete só o aviso & \texttt{Bridge\-Failures\-Test}, \texttt{docs/TESTES.md} \\
+\bottomrule
+\end{tabularx}
+
+\textbf{O que a falha ensinou.} A Groq aceita um texto de contexto para orientar a
+grafia~\cite{groq}. O meu tinha nomes de exercícios e uma frase de exemplo com
+números. Com som fraco, o modelo devolveu esse exemplo como fala,
+compatível com as invenções já descritas no Whisper~\cite{koenecke}.
+Três das dez frases tinham números próximos dos do exemplo, por isso os 8 em 10 podem estar
+inflacionados. O contexto passou a ter só nomes.
+
+\textbf{Um teste que contrariou a hipótese.} Gravei 12 frases novas e passei os
+mesmos sons por três contextos. Campos certos em 44: 43 com o exemplo antigo, 42 só
+com nomes, 39 sem contexto. A versão escolhida falhou dois dos cinco critérios
+escritos antes de medir: ficou um campo abaixo da antiga e, em silêncio, inventou
+``E aí'' duas vezes. Mantive-a porque a antiga inventou uma série
+inteira; a vantagem com som fraco está por provar.
+
+\textbf{Volume e ruído.} Repeti as gravações com menos volume e com ruído sintético. Números certos em 25: 25 com o som original, 23 a um quarto do
+volume, 18 com ruído moderado (10~dB) e 1 com ruído tão forte como a voz (0~dB). A
+10~dB, o critério era 20 certos e um inventado no máximo; houve cinco: \textbf{o sistema falhou.}
+
+\textbf{Uso livre, a 28/12.} O percurso funcionou, com três problemas. A sugestão de 87,5\,kg aparecia
+cortada no ecrã e li 80: agora o peso vem primeiro. Uma segunda frase abre outro cartão. E ``curl sentado'', dito
+após um curl martelo, foi sugerido como martelo: só a confirmação o evita.
+
+\textbf{Limitações.} Uma só pessoa, nenhum ensaio num ginásio e uma regra de peso não validada por um profissional: com 70\,kg
+fácil e 80\,kg difícil mantém 80, sem meio termo. Cada frase regista um só peso; com dois, o segundo perde-se sem aviso. A voz junta séries
+novas, não preenche as planeadas, e guardar uma edição aberta pode apagar as que entraram por voz. Se o servidor reiniciar, perdem-se
+os registos por confirmar. De 18 perguntas de peso à placa, 6 tiveram resposta completa: em 8 a app não respondeu em 3\,s (em algumas, sem o
+ecrã ``Registo por voz'' aberto) e em 4 o nome foi mal ouvido. Com esse ecrã aberto, 3 em 3. A placa só usa Wi-Fi de 2,4\,GHz. A Groq
+gratuita aceita cerca de 100 pedidos por dia, com um segundo modelo de reserva.
+
+\textbf{Melhorias futuras.} Placa a falar em português, voz a preencher séries planeadas, gráficos
+de evolução e disco persistente no servidor.
+
+\section{Contributo próprio e uso de IA}
+\textbf{Reutilizado:} firmware XiaoZhi 2.6.0 sem alterações, Whisper na Groq e a base
+da app de Computação Móvel (\emph{commit} \texttt{d889628}). \textbf{Desenvolvido em TAC:}
+ponte (\texttt{ponte/}), registo por voz (\texttt{voice/}), recomendador de cargas
+(\texttt{progress/WeightAdvisor.kt}) e animação dos olhos.
+
+\textbf{IA.} Usei IA nas áreas indicadas no \texttt{README} (planeamento e decisão de escopo, análise comparativa, desenvolvimento da ponte e do hardware, e resolução de problemas de ambiente), bem como no apoio aos testes e respetiva transcrição, na redação desta nota e do relatório (nunca tinha usado um editor de \LaTeX{}, tendo recorrido ao Overleaf).
+\textbf{Trabalho e decisões:} defini o problema e os requisitos, escolhi entre as alternativas, realizei os ensaios com a placa, o código base e a evolução da aplicação Android, detetei erros e validei os resultados na app.
+\textbf{Sugestão corrigida:} foi a IA que propôs o texto de contexto com a frase de exemplo. No primeiro registo completo detetei pesos errados, e o registo da ponte continha essa frase; a correção encontra-se em \texttt{ponte/fala.py}. Desenvolvi e testei localmente de 24 a 28 de dezembro e meti online a 29.
+
+
+\subsection*{Base partilhada com outras UCs}
+{\small\begin{tabularx}{\linewidth}{@{}l>{\hsize=.9\hsize}Y>{\hsize=1.3\hsize}Y>{\hsize=.8\hsize}Y@{}}
+\toprule
+UC & Trabalho apresentado & Contributo individual & Evidência \\
+\midrule
+Computação Móvel & App de treinos (Room e Firestore) & Trabalho individual: toda a app & \emph{Commit} \texttt{d889628} \\
+TAC & Ponte, voz e recomendador & Decisão da ponte própria, ensaios e correções & \emph{Commits} após \texttt{d889628} \\
+\bottomrule
+\end{tabularx}}
+
+{\footnotesize\let\antigo\thebibliography
+\renewcommand\thebibliography[1]{\antigo{#1}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\bibliographystyle{plain}
+\bibliography{referencias}}
+\end{document}

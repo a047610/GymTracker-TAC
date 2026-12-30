@@ -1,0 +1,15 @@
+\begin{tikzpicture}[font=\footnotesize,>=Latex,
+  c/.style={draw=azul,rounded corners,align=center,minimum height=13mm,text width=33mm},
+  e/.style={font=\scriptsize,align=center}]
+\node[c] (p) {\textbf{Placa ESP32-S3}\\XiaoZhi 2.6.0\\microfone, olhos, legenda};
+\node[c,right=15mm of p] (b) {\textbf{Ponte (Python)}\\deteta a frase\\guarda em SQLite};
+\node[c,right=15mm of b] (a) {\textbf{App Android}\\extrai, confirma,\\sugere o peso};
+\node[c,below=9mm of b,minimum height=9mm] (g) {\textbf{Groq}\\Whisper large-v3, pt};
+\node[c,below=9mm of a,minimum height=9mm] (r) {\textbf{Room} (local)\\depois Firestore};
+\draw[->] ([yshift=2mm]p.east) -- node[e,above]{1. voz\\(wss)} ([yshift=2mm]b.west);
+\draw[<-] ([yshift=-2mm]p.east) -- node[e,below]{6. olhos\\e texto} ([yshift=-2mm]b.west);
+\draw[<->] (b) -- node[e,right]{2. som, texto} (g);
+\draw[->] ([yshift=2mm]b.east) -- node[e,above]{3. texto\\(https)} ([yshift=2mm]a.west);
+\draw[<-] ([yshift=-2mm]b.east) -- node[e,below]{5. estado} ([yshift=-2mm]a.west);
+\draw[->] (a) -- node[e,right]{4. só após\\confirmar} (r);
+\end{tikzpicture}
