@@ -1,6 +1,6 @@
 # GymTracker
 
-> Aplicação mobile desenvolvida no âmbito da unidade curricular de **Tópicos Avançados de Computação (TAC)** do 3.º ano da Licenciatura em Engenharia Informática.
+> Aplicação mobile desenvolvida no âmbito da unidade curricular de **Tópicos Avançados de Computação (TAC)** do 3.º ano da Licenciatura Informática.
 
 **GymTracker** é uma solução para acompanhamento de treinos no ginásio. Combina uma **aplicação Android nativa** desenvolvida em Kotlin com Jetpack Compose com um **sistema de registo por voz** e integração com hardware IoT (placa ESP32 estilo "Tamagotchi" com firmware XiaoZhi 2.6.0), além de sincronização em nuvem via **Firebase**, servidor de ponte online (**Render com HTTPS/WSS**) e suporte para **modo offline de demonstração**.
 
